@@ -2,6 +2,22 @@ using Pkg
 Pkg.add("DataFrames")
 using DataFrames
 
+using Pkg
+Pkg.add("StatsBase")
+
+using Pkg
+
+Pkg.add([
+    "MLJBase",
+    "HypothesisTests",
+    "Tables",
+    "CategoricalArrays"
+])
+using CategoricalArrays
+
+using Pkg
+Pkg.add("MLJLinearModels")
+
 using Statistics
 using Random
 using Pkg
@@ -10,6 +26,7 @@ Pkg.add("MLJ")
 Pkg.add("MLJModelInterface")
 using MLJ
 import MLJModelInterface
+
 
 # 1. PREPARACIÓN DE DATOS
 ## 1.1 Cargar el conjunto de datos
@@ -67,7 +84,7 @@ end
 
 
 
-## 1.2 Unificar todos los batches
+## unificamos todos los batches
 
 batch_files = ["batch$j.dat" for j in 1:10]
 
@@ -83,7 +100,7 @@ println("Dataset completo: ", size(data))
 feature_cols = [Symbol("sensor_$j") for j in 1:128]
 
 
-## 1.3 Descripción del dataset
+## descripción del dataset
 
 println("\n========== DESCRIPCION DEL DATASET ==========")
 println("Instancias: ", nrow(data))
@@ -102,7 +119,7 @@ for batch in sort(unique(data.batch))
 end
 
 
-## 1.4 Análisis de valores faltantes
+## 1.2 Análisis de valores faltantes
 
 missing_by_feature = [
     count(isnan, data[!, col]) for col in feature_cols]
@@ -119,7 +136,7 @@ println("Porcentaje global: ", missing_percentage, "%")
 println("Porcentaje por variable: ", all(iszero, missing_by_feature) ? "0% en las 128 variables" : 100 .* missing_by_feature ./ nrow(data))
 println("Valores ausentes por batch: ", missing_by_batch)
 
-## 1.5 Partición temporal hold-out
+## 1.4 Partición temporal hold-out
 
 # ultimo batch para test (aunque supone un 20% del total de instancias)
 test_batch = maximum(data.batch)
@@ -139,7 +156,7 @@ println("Porcentaje de test: ",
     round(100 * nrow(test_data) / nrow(data), digits=2), "%")
 
 
-# 1.6 Validación cruzada 5-fold
+# 1.5 Validación cruzada 5-fold
 cv_batches = sort(unique(train_data.batch))
 
 folds = []
@@ -177,7 +194,7 @@ for (i, fold) in enumerate(folds)
     println("Instancias validacion: ", nrow(fold.validation))
 end
 
-## 1.7 Normalización de características
+## 1.6 Normalización de características
 
 # nodo de normalizacion compatible con MLJ
 mutable struct MinMaxNode <: MLJModelInterface.Unsupervised
@@ -221,3 +238,452 @@ end
 
 # funcion para incorporar Min-Max a cualquier clasificador
 minmax_pipeline(model) = MinMaxNode() |> model
+
+
+
+# 2. MODELOS BASICOS Y SELECCION DE ATRIBUTOS
+module FeatureFilters
+
+using MLJBase, MLJModelInterface, Tables
+using CategoricalArrays
+using Statistics
+using DataFrames
+using StatsBase
+using MLJLinearModels
+
+# 2.1 Filtro ANOVA
+mutable struct ANOVAFilter <: MLJModelInterface.Supervised
+    k::Int
+end
+
+ANOVAFilter(; k::Int=64) = ANOVAFilter(k)
+
+import MLJModelInterface: fit, transform,input_scitype, target_scitype, output_scitype
+
+# calculamos la importancia de cada característica
+
+function MLJModelInterface.fit(model::ANOVAFilter, verbosity::Int, X, y)
+
+    Xmat = Float64.(MLJBase.matrix(X))
+
+    n_features = size(Xmat, 2)
+    classes = unique(y)
+
+    fstats = zeros(Float64, n_features)
+
+    for j in 1:n_features
+
+        feature = Xmat[:, j]
+
+        # agrupamos los valores segun el gas
+        groups = [feature[y .== c] for c in classes]
+
+        global_mean = mean(feature)
+
+        # variabilidad entre grupos
+        ss_between = sum(length(g) * (mean(g) - global_mean)^2 for g in groups)
+
+        # variabilidad dentro de los grupos
+        ss_within = sum(sum((g .- mean(g)).^2) for g in groups)
+
+        # estadistico F
+        if ss_within == 0
+            fstats[j] = ss_between == 0 ? 0.0 : Inf
+        else
+            fstats[j] = (ss_between / (length(classes)-1)) /
+                        (ss_within / (length(feature)-length(classes)))
+        end
+    end
+
+    # seleccionamos las 64 mejores caracteristicas
+    idxs = sortperm(fstats, rev=true)[1:model.k]
+
+    feature_names = collect(Tables.columnnames(X))
+    selected_names = feature_names[idxs]
+
+    return ((idxs=idxs, selected_names=selected_names),
+        nothing,
+        (fstats=fstats, selected_features=selected_names))
+end
+
+
+# aplicamos el filtro a nuevos datos
+function transform(model::ANOVAFilter, fitresult, X)
+
+    Xmat = MLJBase.matrix(X)
+    X_selected = Xmat[:, fitresult.idxs]
+
+    return MLJBase.table(X_selected, names=fitresult.selected_names)
+end
+
+# Tipos de entrada y salida
+input_scitype(::Type{<:ANOVAFilter}) = Table(Continuous)
+target_scitype(::Type{<:ANOVAFilter}) = AbstractVector{<:Finite}
+output_scitype(::Type{<:ANOVAFilter}) = Table(Continuous)
+
+
+# 2.2 FILTRO PEARSON
+
+mutable struct PearsonFilter <: MLJModelInterface.Supervised
+    k::Int
+end
+
+PearsonFilter(; k::Int=64) = PearsonFilter(k)
+
+
+# calculamos la correlacion de cada caracteristica con cada gas
+function MLJModelInterface.fit(model::PearsonFilter, verbosity::Int, X, y)
+
+    Xmat = Float64.(MLJBase.matrix(X))
+    classes = unique(y)
+
+    n_features = size(Xmat, 2)
+    scores = zeros(Float64, n_features)
+
+    for j in 1:n_features
+
+        correlations = [cor(Xmat[:, j], Float64.(y .== c)) for c in classes]
+
+        correlations = filter(isfinite, correlations)
+
+        scores[j] = isempty(correlations) ? 0.0 :
+                    maximum(abs.(correlations))
+    end
+
+    # seleccionamos las 64 mejores caracteristicas
+    idxs = sortperm(scores, rev=true)[1:model.k]
+
+    feature_names = collect(Tables.columnnames(X))
+    selected_names = feature_names[idxs]
+
+    return ((idxs=idxs, selected_names=selected_names),
+        nothing,
+        (scores=scores, selected_features=selected_names)
+    )
+end
+
+
+# aplicamos el filtro a entrenamiento y validacion
+function MLJModelInterface.transform(model::PearsonFilter, fitresult, X)
+
+    Xmat = MLJBase.matrix(X)
+    X_selected = Xmat[:, fitresult.idxs]
+
+    return MLJBase.table(X_selected,names=fitresult.selected_names)
+end
+
+
+# tipos de entrada y salida
+MLJModelInterface.input_scitype(::Type{<:PearsonFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+MLJModelInterface.target_scitype(::Type{<:PearsonFilter}) =
+    AbstractVector{<:MLJModelInterface.Finite}
+
+MLJModelInterface.output_scitype(::Type{<:PearsonFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+
+
+# 2.3 FILTRO SPEARMAN
+
+
+mutable struct SpearmanFilter <: MLJModelInterface.Supervised
+    k::Int
+end
+
+SpearmanFilter(; k::Int=64) = SpearmanFilter(k)
+
+# calculamos la correlacion de Spearman
+function MLJModelInterface.fit(model::SpearmanFilter, verbosity::Int, X, y)
+
+    Xmat = Float64.(MLJBase.matrix(X))
+    classes = unique(y)
+
+    n_features = size(Xmat, 2)
+    scores = zeros(Float64, n_features)
+
+    for j in 1:n_features
+
+        correlations = [StatsBase.corspearman(Xmat[:, j],Float64.(y .== c)) for c in classes]
+
+        correlations = filter(isfinite, correlations)
+
+        scores[j] = isempty(correlations) ? 0.0 :
+                    maximum(abs.(correlations))
+    end
+
+    # seleccionamos las 64 mejores caracteristicas
+    idxs = sortperm(scores, rev=true)[1:model.k]
+
+    feature_names = collect(Tables.columnnames(X))
+    selected_names = feature_names[idxs]
+
+    return ((idxs=idxs, selected_names=selected_names),
+        nothing,
+        (scores=scores, selected_features=selected_names))
+end
+
+
+# aplicamos el filtro
+function MLJModelInterface.transform(model::SpearmanFilter, fitresult, X)
+
+    Xmat = MLJBase.matrix(X)
+    X_selected = Xmat[:, fitresult.idxs]
+
+    return MLJBase.table(X_selected,names=fitresult.selected_names)
+end
+
+
+# tipos de entrada y salida
+MLJModelInterface.input_scitype(::Type{<:SpearmanFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+MLJModelInterface.target_scitype(::Type{<:SpearmanFilter}) =
+    AbstractVector{<:MLJModelInterface.Finite}
+
+MLJModelInterface.output_scitype(::Type{<:SpearmanFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+
+# 2.4 FILTRO KENDALL TAU
+
+mutable struct KendallFilter <: MLJModelInterface.Supervised
+    k::Int
+end
+
+KendallFilter(; k::Int=64) = KendallFilter(k)
+
+
+# calculamos la correlacion de Kendall
+function MLJModelInterface.fit(model::KendallFilter, verbosity::Int, X, y)
+
+    Xmat = Float64.(MLJBase.matrix(X))
+    classes = unique(y)
+
+    n_features = size(Xmat, 2)
+    scores = zeros(Float64, n_features)
+
+    for j in 1:n_features
+
+        correlations = [StatsBase.corkendall(Xmat[:, j],Float64.(y .== c)) for c in classes]
+
+        correlations = filter(isfinite, correlations)
+
+        scores[j] = isempty(correlations) ? 0.0 :
+                    maximum(abs.(correlations))
+    end
+
+    # seleccionamos las 64 mejores caracteristicas
+    idxs = sortperm(scores, rev=true)[1:model.k]
+
+    feature_names = collect(Tables.columnnames(X))
+    selected_names = feature_names[idxs]
+
+    return ((idxs=idxs, selected_names=selected_names),
+        nothing,
+        (scores=scores, selected_features=selected_names))
+end
+
+
+# aplicamos el filtro
+function MLJModelInterface.transform(model::KendallFilter, fitresult, X)
+
+    Xmat = MLJBase.matrix(X)
+    X_selected = Xmat[:, fitresult.idxs]
+
+    return MLJBase.table(X_selected,names=fitresult.selected_names)
+end
+
+
+# tipos de entrada y salida
+MLJModelInterface.input_scitype(::Type{<:KendallFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+MLJModelInterface.target_scitype(::Type{<:KendallFilter}) =
+    AbstractVector{<:MLJModelInterface.Finite}
+
+MLJModelInterface.output_scitype(::Type{<:KendallFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+
+# 2.5 FILTRO MUTUAL INFORMATION
+
+mutable struct MutualInformationFilter <: MLJModelInterface.Supervised
+    k::Int
+    n_bins::Int
+end
+
+MutualInformationFilter(; k::Int=64, n_bins::Int=10) =
+    MutualInformationFilter(k, n_bins)
+
+
+# calculamos informacion mutua entre una caracteristica y el gas
+function mutual_information(x, y)
+
+    n = length(y)
+    mi = 0.0
+
+    for b in unique(x), c in unique(y)
+        pxy = count((x .== b) .& (y .== c)) / n
+
+        if pxy > 0
+            px = count(==(b), x) / n
+            py = count(==(c), y) / n
+            mi += pxy * log(pxy / (px * py))
+        end
+    end
+
+    return mi
+end
+
+
+# entrenamos el filtro
+function MLJModelInterface.fit(
+    model::MutualInformationFilter,
+    verbosity::Int, X, y)
+
+    Xmat = Float64.(MLJBase.matrix(X))
+
+    n_features = size(Xmat, 2)
+    scores = zeros(Float64, n_features)
+
+    for j in 1:n_features
+
+        feature = Xmat[:, j]
+
+        # discretizamos la caracteristica en 10 intervalos
+        edges = [quantile(feature, q) for q in range(0, 1, length=model.n_bins+1)]
+
+        x_bins = [clamp(searchsortedlast(edges, v), 1, model.n_bins) for v in feature]
+
+        # calculamos informacion mutua
+        scores[j] = mutual_information(x_bins, y)
+    end
+
+    # seleccionamos las 64 mejores caracteristicas
+    idxs = sortperm(scores, rev=true)[1:model.k]
+
+    feature_names = collect(Tables.columnnames(X))
+    selected_names = feature_names[idxs]
+
+    return ((idxs=idxs, selected_names=selected_names),
+        nothing,
+        (scores=scores, selected_features=selected_names))
+end
+
+
+# aplicamos el filtro
+function MLJModelInterface.transform(model::MutualInformationFilter, fitresult, X)
+
+    Xmat = MLJBase.matrix(X)
+    X_selected = Xmat[:, fitresult.idxs]
+
+    return MLJBase.table(X_selected, names=fitresult.selected_names)
+end
+
+
+# tipos de entrada y salida
+MLJModelInterface.input_scitype(
+    ::Type{<:MutualInformationFilter}
+) = MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+MLJModelInterface.target_scitype(
+    ::Type{<:MutualInformationFilter}
+) = AbstractVector{<:MLJModelInterface.Finite}
+
+MLJModelInterface.output_scitype(
+    ::Type{<:MutualInformationFilter}
+) = MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+
+# 2.6 FILTRO RFE CON LOGISTIC REGRESSION
+
+mutable struct RFEFilter <: MLJModelInterface.Supervised
+    k::Int
+    step::Float64
+end
+
+RFEFilter(; k::Int=32, step::Float64=0.5) =
+    RFEFilter(k, step)
+
+
+# entrenamos RFE
+function MLJModelInterface.fit(model::RFEFilter, verbosity::Int, X, y)
+
+    df = DataFrame(X)
+    selected_names = Symbol.(names(df))
+
+    while length(selected_names) > model.k
+
+        # caracteristicas actuales
+        X_current = df[:, selected_names]
+
+        # normalizamos para comparar correctamente los coeficientes
+        for col in selected_names
+            minimo = minimum(X_current[!, col])
+            maximo = maximum(X_current[!, col])
+            rango = maximo - minimo
+
+            X_current[!, col] = (X_current[!, col] .- minimo) ./ (rango == 0 ? 1 : rango)
+        end
+
+        # entrenamos con Logistic Regression
+        logistic = MLJLinearModels.LogisticClassifier(lambda=1.0)
+
+        mach = MLJBase.machine(logistic, X_current, y)
+
+        MLJBase.fit!(mach, verbosity=0)
+
+        # obtenemos los coeficientes
+        coefs = MLJBase.fitted_params(mach).coefs
+
+        # importancia de cada caracteristica
+        coef_dict = coefs isa NamedTuple ?
+                    Dict(pairs(coefs)) : Dict(coefs)
+
+        scores = [
+            begin
+                value = coef_dict[name]
+                value isa Number ? abs(value) : sum(abs.(value))
+            end
+            for name in selected_names]
+
+        # eliminamos el 50 % menos importante
+        n_remove = min( max(1, floor(Int, model.step * length(selected_names))),
+            length(selected_names) - model.k)
+
+        removed = selected_names[sortperm(scores)[1:n_remove]]
+
+        selected_names = filter(name -> !(name in removed), selected_names)
+    end
+
+    return ((selected_names=selected_names,),
+        nothing,
+        (selected_features=selected_names,))
+end
+
+
+# aplicamos el filtro
+function MLJModelInterface.transform(model::RFEFilter, fitresult, X)
+
+    df = DataFrame(X)
+
+    return df[:, fitresult.selected_names]
+end
+
+
+# tipos de entrada y salida
+MLJModelInterface.input_scitype(::Type{<:RFEFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+MLJModelInterface.target_scitype(::Type{<:RFEFilter}) =
+    AbstractVector{<:MLJModelInterface.Finite}
+
+MLJModelInterface.output_scitype(::Type{<:RFEFilter}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
+
+
+
+end
+
