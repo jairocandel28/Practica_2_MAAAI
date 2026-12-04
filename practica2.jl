@@ -1989,7 +1989,7 @@ function dibujar_proyeccion(nombre, train_2d, test_2d, y_train, y_test)
 end
 
 
-# t-SNE, Isomap y LLE no pueden proyectar datos nuevos.
+# t-SNE y LLE (en ManifoldLearning) no pueden proyectar datos nuevos (Isomap si). ARREGLO ISOMAP
 # Para cada punto de test buscamos sus k vecinos mas cercanos de entrenamiento
 # y lo colocamos en la media de sus posiciones en 2D
 function proyectar_test_por_vecinos(X_train, train_2d, X_test; k=10)
@@ -2079,17 +2079,55 @@ println("Instancias de entrenamiento sin duplicados: ", length(filas_unicas))
 
 ## 5.8 Isomap
 
+# ARREGLO ISOMAP
+# ManifoldLearning v0.9.0 tiene un fallo en fit(Isomap) cuando el grafo de
+# k vecinos tiene mas de una componente conexa: se queda con la componente
+# mayor (renumerando sus vertices como 1..n), pero calcula las distancias
+# geodesicas leyendo la matriz de pesos ORIGINAL con la numeracion nueva.
+# Casi todas las aristas pasan a pesar 0, todas las geodesicas valen 0 y la
+# proyeccion colapsa en el punto (0, 0).
+# Solucion: volver a ajustar Isomap solo con los puntos de la componente mayor,
+# de forma que la libreria reciba siempre un grafo conexo y no entre en esa rama.
+
+function ajustar_isomap_conexo(X; k=12, maxoutdim=2)
+
+    puntos = collect(1:size(X, 1))
+    modelo = ManifoldLearning.fit(ManifoldLearning.Isomap, Matrix(X');
+        k=k, maxoutdim=maxoutdim)
+
+    # si se ha descartado algun punto, reajustamos sin ellos
+    while length(ManifoldLearning.vertices(modelo)) < length(puntos)
+        puntos = puntos[ManifoldLearning.vertices(modelo)]
+        modelo = ManifoldLearning.fit(ManifoldLearning.Isomap, Matrix(X[puntos, :]');
+            k=k, maxoutdim=maxoutdim)
+    end
+
+    return modelo, puntos
+end
+
 println("Calculando Isomap...")
-isomap_modelo = ManifoldLearning.fit(ManifoldLearning.Isomap, Matrix(X_manifold'); maxoutdim=2)
+isomap_modelo, puntos_isomap = ajustar_isomap_conexo(X_manifold; k=12, maxoutdim=2)
 isomap_train = Matrix(ManifoldLearning.predict(isomap_modelo)')
 
-# comprobacion: la proyeccion no debe tener valores NaN o infinitos
-println("Valores no validos en Isomap: ", count(x -> !isfinite(x), isomap_train))
-
-puntos_isomap = ManifoldLearning.vertices(isomap_modelo)
 println("Puntos proyectados por Isomap: ", length(puntos_isomap))
 
-isomap_test = proyectar_test_por_vecinos(X_manifold[puntos_isomap, :], isomap_train, X_test_matriz)
+# comprobacion: no basta con que no haya NaN o infinitos,
+# la proyeccion tampoco puede estar colapsada en un unico punto
+println("Valores no validos en Isomap: ", count(x -> !isfinite(x), isomap_train))
+rango_isomap = vec(maximum(isomap_train, dims=1) .- minimum(isomap_train, dims=1))
+println("Rango de la proyeccion Isomap: ", rango_isomap)
+@assert all(rango_isomap .> 1e-8) "La proyeccion Isomap esta colapsada"
+
+# puntos aislados que Isomap deja fuera del grafo de vecinos
+excluidos_isomap = setdiff(1:size(X_manifold, 1), puntos_isomap)
+println("Puntos excluidos por Isomap: ", length(excluidos_isomap))
+println("  gases: ", countmap(string.(y_manifold[excluidos_isomap])))
+println("  batches: ", countmap(train_vis.batch[filas_unicas][excluidos_isomap]))
+
+# A diferencia de t-SNE y LLE, Isomap si permite proyectar datos nuevos:
+# la geodesica de cada punto de test se obtiene a traves de sus k vecinos de
+# entrenamiento y se proyecta con los autovectores aprendidos en entrenamiento
+isomap_test = Matrix(ManifoldLearning.predict(isomap_modelo, Matrix(X_test_matriz'))')
 
 dibujar_proyeccion("Isomap", isomap_train, isomap_test, y_manifold[puntos_isomap], y_test_vis)
 
