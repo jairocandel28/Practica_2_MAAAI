@@ -37,8 +37,7 @@ using MLJFlux
 import Flux
 import Optimisers
 
-Pkg.add("MultivariateStats")
-
+Pkg.add(["MultivariateStats", "MLJMultivariateStatsInterface", "NearestNeighborModels"])
 Random.seed!(104)
 
 include("firmas.jl")
@@ -52,7 +51,7 @@ data_dir = joinpath(@__DIR__, "gas+sensor+array+drift+dataset+at+different+conce
 if !isdir(data_dir)
     error("No se encuentra la carpeta de los datos: $data_dir")
 end
-
+  
 # relacion del codigo numerico con cada gas
 const GAS_LABELS = Dict(
     1 => "Ethanol",
@@ -1595,3 +1594,517 @@ show(
     truncate=0
 )
 println()
+
+
+# --- Modelos de Ensemble ---
+
+Pkg.add(["DecisionTree", "MLJDecisionTreeInterface", "EvoTrees"])
+
+AdaBoostStumpClassifier = MLJ.@load AdaBoostStumpClassifier pkg=DecisionTree verbosity=0
+EvoTreeClassifier       = MLJ.@load EvoTreeClassifier pkg=EvoTrees verbosity=0
+
+function resumir_resultados(resultados)
+    resumen = combine(
+        groupby(resultados, :model),
+        :accuracy => mean => :accuracy_media,
+        :accuracy => std  => :accuracy_desviacion,
+        :macro_f1 => mean => :macro_f1_media,
+        :macro_f1 => std  => :macro_f1_desviacion
+    )
+    sort!(resumen, :macro_f1_media, rev=true)
+    return resumen
+end
+
+
+# - Bagging: kNN(k = 5), con 10 y 50 estimadores.
+modelos_ensemble = [
+    ("Bagging KNN k=5 (10 est.)",
+        EnsembleModel(KNNClassifier(K=5); n=10, bagging_fraction=0.8,
+                      rng=Random.MersenneTwister(104))),
+
+    ("Bagging KNN k=5 (50 est.)",
+        EnsembleModel(KNNClassifier(K=5); n=50, bagging_fraction=0.8,
+                      rng=Random.MersenneTwister(104))),
+# - AdaBoost: 5 clasificadores
+    ("AdaBoost 5 stumps",
+        AdaBoostStumpClassifier(n_iter=5, rng=Random.MersenneTwister(104))),
+
+# - EvoTree: 50 y 100 estimadores con learning rate 0.2
+    ("EvoTree 50 arboles",
+        EvoTreeClassifier(nrounds=50, eta=0.2, rng=104)),
+
+    ("EvoTree 100 arboles",
+        EvoTreeClassifier(nrounds=100, eta=0.2, rng=104))
+]
+
+
+# 3.1 Ensembles sin reduccion
+resultados_ensemble_sin = vcat([
+    evaluate_pipeline(
+        MinMaxNode() |> modelo,
+        folds,
+        feature_cols;
+        model_name="$nombre sin reduccion"
+    )
+    for (nombre, modelo) in modelos_ensemble
+]...)
+
+
+# 3.2 Ensembles con PCA (95 %)
+resultados_ensemble_pca = vcat([
+    select(
+        evaluate_pca_pipeline(
+            modelo,
+            nothing,            # sin filtro previo
+            folds,
+            feature_cols;
+            maxoutdim=0,        # 0 = sin limite, manda variance_ratio
+            variance_ratio=0.95,
+            model_name="$nombre + PCA 95%"
+        ),
+        columnas_comunes
+    )
+    for (nombre, modelo) in modelos_ensemble
+]...)
+
+
+resultados_ensemble = vcat(resultados_ensemble_sin, resultados_ensemble_pca)
+
+resumen_ensemble = resumir_resultados(resultados_ensemble)
+
+println("\n========== ENSEMBLES (CV 5-FOLD) ==========")
+show(stdout, resumen_ensemble; allrows=true, allcols=true, truncate=0)
+println()
+
+
+
+# --- EVALUACIÓN FINAL ---
+
+# ==============================================================================
+# 4. EVALUACION FINAL SOBRE TEST
+# ==============================================================================
+
+# 4.1 Reconstruccion de todas las configuraciones evaluadas en la CV
+# Cada entrada: nombre usado en la CV => funcion (folds, nombre) -> resultados
+
+crear_mlp(hidden) = NeuralNetworkClassifier(
+    builder=MLJFlux.MLP(hidden=hidden, σ=Flux.relu),
+    optimiser=Optimisers.Adam(0.001),
+    batch_size=64,
+    epochs=100,
+    rng=Random.MersenneTwister(104)
+)
+
+evaluadores = Dict{String, Function}()
+
+for k in valores_k
+    evaluadores["KNN k=$k sin filtro"] = (f, n) ->
+        evaluate_pipeline(MinMaxNode() |> KNNClassifier(K=k), f, feature_cols; model_name=n)
+end
+
+for C in valores_C
+    evaluadores["SVM RBF C=$C sin filtro"] = (f, n) ->
+        evaluate_pipeline(MinMaxNode() |> SVMClassifier(cost=C), f, feature_cols; model_name=n)
+end
+
+for config in arquitecturas_mlp
+    evaluadores["$(config.nombre) sin filtro"] = (f, n) ->
+        evaluate_pipeline(MinMaxNode() |> crear_mlp(config.hidden), f, feature_cols; model_name=n)
+end
+
+evaluadores["ANOVA + PCA + MLP [50]"] = (f, n) ->
+    evaluate_pca_pipeline(crear_mlp((50,)), FeatureFilters.ANOVAFilter(k=64), f, feature_cols;
+        maxoutdim=32, variance_ratio=0.95, model_name=n)
+
+evaluadores["Pearson + KNN k=10"] = (f, n) ->
+    evaluate_filtered_pipeline(KNNClassifier(K=10), FeatureFilters.PearsonFilter(k=64), f, feature_cols;
+        model_name=n)
+
+evaluadores["Spearman + SVM C=0.5"] = (f, n) ->
+    evaluate_filtered_pipeline(SVMClassifier(cost=0.5), FeatureFilters.SpearmanFilter(k=64), f, feature_cols;
+        model_name=n)
+
+evaluadores["Kendall + KNN k=1"] = (f, n) ->
+    evaluate_filtered_pipeline(KNNClassifier(K=1), FeatureFilters.KendallFilter(k=64), f, feature_cols;
+        model_name=n)
+
+evaluadores["Mutual Information + LDA + MLP [100]"] = (f, n) ->
+    evaluate_lda_pipeline(crear_mlp((100,)), FeatureFilters.MutualInformationFilter(k=64, n_bins=10),
+        f, feature_cols; outdim=0, model_name=n)
+
+evaluadores["RFE 5 + ICA 2 + SVM C=1.0"] = (f, n) ->
+    evaluate_ica_pipeline(SVMClassifier(cost=1.0), FeatureFilters.RFEFilter(k=5, step=0.5),
+        f, feature_cols; outdim=2, maxiter=5000, tol=1e-2, model_name=n)
+
+for (nombre, modelo) in modelos_ensemble
+    evaluadores["$nombre sin reduccion"] = (f, n) ->
+        evaluate_pipeline(MinMaxNode() |> modelo, f, feature_cols; model_name=n)
+
+    evaluadores["$nombre + PCA 95%"] = (f, n) ->
+        evaluate_pca_pipeline(modelo, nothing, f, feature_cols;
+            maxoutdim=0, variance_ratio=0.95, model_name=n)
+end
+
+
+# 4.2 Seleccion automatica del mejor modelo de cada tipo segun la CV
+
+function tipo_modelo(nombre)
+    occursin("Bagging", nombre)  && return "Bagging"    # antes que KNN
+    occursin("AdaBoost", nombre) && return "AdaBoost"
+    occursin("EvoTree", nombre)  && return "EvoTree"
+    occursin("MLP", nombre)      && return "MLP"
+    occursin("SVM", nombre)      && return "SVM"
+    occursin("KNN", nombre)      && return "KNN"
+    return "Otro"
+end
+
+resumen_cv = vcat(resumen_knn, resumen_svm, resumen_mlp, resumen_tecnicas, resumen_ensemble)
+resumen_cv.tipo = tipo_modelo.(resumen_cv.model)
+
+mejores_cv = combine(groupby(resumen_cv, :tipo)) do g
+    g[argmax(g.macro_f1_media), :]
+end
+
+tipos_finales = ["KNN", "SVM", "MLP", "Bagging", "AdaBoost"]
+mejores_cv = filter(row -> row.tipo in tipos_finales, mejores_cv)
+
+println("\n========== MEJOR CONFIGURACION DE CADA TIPO (CV) ==========")
+show(stdout, mejores_cv; allrows=true, allcols=true, truncate=0)
+println()
+
+
+# 4.3 Entrenamiento con todos los batches de entrenamiento y evaluacion en test
+# Un unico "fold": entrenamiento = batches 1-9, validacion = test
+fold_final = [(train = train_data, validation = test_data)]
+
+resultados_test = vcat([
+    begin
+        println("Evaluando en test: $nombre")
+        select(evaluadores[nombre](fold_final, nombre), columnas_comunes)
+    end
+    for nombre in mejores_cv.model
+]...)
+
+# Comparacion CV frente a test (deriva temporal)
+comparacion = innerjoin(
+    select(mejores_cv, :tipo, :model, :macro_f1_media => :macro_f1_cv),
+    select(resultados_test, :model, :accuracy => :accuracy_test, :macro_f1 => :macro_f1_test),
+    on = :model
+)
+comparacion.diferencia_f1 = comparacion.macro_f1_test .- comparacion.macro_f1_cv
+sort!(comparacion, :macro_f1_test, rev=true)
+
+println("\n========== RESULTADOS EN TEST ==========")
+show(stdout, comparacion; allrows=true, allcols=true, truncate=0)
+println()  
+
+# ==============================================================================
+# 4.4 MODELOS COMPUESTOS (evaluacion en test)
+# ==============================================================================
+
+Pkg.add(["XGBoost", "MLJXGBoostInterface", "LightGBM", "CatBoost"])
+using StatsBase
+
+RandomForestClassifier = MLJ.@load RandomForestClassifier pkg=DecisionTree verbosity=0
+XGBoostClassifier      = MLJ.@load XGBoostClassifier pkg=XGBoost verbosity=0
+LGBMClassifier         = MLJ.@load LGBMClassifier pkg=LightGBM verbosity=0
+CatBoostClassifier     = MLJ.@load CatBoostClassifier pkg=CatBoost verbosity=0
+ProbabilisticSVC       = MLJ.@load ProbabilisticSVC pkg=LIBSVM verbosity=0
+
+
+# Hard Voting: el entrenamiento se divide en 3 particiones (semilla 104),
+# se entrena un SVM en cada una y se vota por mayoria
+function evaluate_hard_voting(
+    classifier,
+    train_df,
+    test_df,
+    feature_cols;
+    n_particiones::Int=3,
+    semilla::Int=104,
+    model_name::String="Hard Voting"
+)
+    X_train, y_train = prepare_xy(train_df, feature_cols)
+    X_test,  y_test  = prepare_xy(test_df, feature_cols)
+    levels!(y_test, levels(y_train))
+
+      
+    minmax_mach = MLJ.machine(MinMaxNode(), X_train)
+    MLJ.fit!(minmax_mach, verbosity=0)
+    X_train_norm = MLJ.transform(minmax_mach, X_train)
+    X_test_norm  = MLJ.transform(minmax_mach, X_test)
+
+    # 3 particiones del entrenamiento
+    fracciones = fill(1 / n_particiones, n_particiones - 1)
+    particiones = MLJ.partition(1:nrow(train_df), fracciones...;
+        shuffle=true, rng=semilla, stratify=y_train)
+
+    # un SVM por particion; cada uno predice el test
+    votos = hcat([
+        begin
+            mach = MLJ.machine(deepcopy(classifier), X_train_norm[idx, :], y_train[idx])
+            MLJ.fit!(mach, verbosity=0)
+            string.(MLJ.predict(mach, X_test_norm))
+        end
+        for idx in particiones
+    ]...)
+
+    # votacion por mayoria (si los 3 votos son distintos, gana el primero)
+    y_pred = [StatsBase.mode(fila) for fila in eachrow(votos)]
+
+    metrics = classification_metrics(y_test, y_pred)
+
+    return DataFrame(
+        model = [model_name],
+        fold = [1],
+        validation_batch = [first(unique(test_df.batch))],
+        accuracy = [metrics.accuracy],
+        macro_f1 = [metrics.macro_f1]
+    )
+end
+
+
+# Stacking: base SVM + KNN + MLP, clasificador final MLP.
+
+stacking = Stack(;
+    metalearner = crear_mlp((50,)),
+    resampling  = CV(nfolds=3),
+    svm = ProbabilisticSVC(cost=0.5),
+    knn = KNNClassifier(K=10),
+    mlp = crear_mlp((50,))
+)
+
+modelos_compuestos = [
+    ("Random Forest (500 arboles, prof. 10)",
+        RandomForestClassifier(n_trees=500, max_depth=10, rng=104)),
+    ("Stacking SVM+KNN+MLP -> MLP", stacking),
+    ("XGBoost (por defecto)",  XGBoostClassifier()),
+    ("LightGBM (por defecto)", LGBMClassifier())
+    
+]
+
+
+
+resultados_compuestos = vcat([
+    begin
+        println("Evaluando en test: $nombre")
+        evaluate_pipeline(MinMaxNode() |> modelo, fold_final, feature_cols; model_name=nombre)
+    end
+    for (nombre, modelo) in modelos_compuestos
+]...)
+
+
+
+#=
+# CatBoost se entrena sin Min-Max: los arboles no dependen de la escala
+# y asi se evitan problemas de PythonCall dentro de la pipeline
+println("Evaluando en test: CatBoost (por defecto)")
+resultados_catboost = evaluate_pipeline(
+    CatBoostClassifier(),
+    fold_final,
+    feature_cols;
+    model_name="CatBoost (por defecto)"
+)
+resultados_compuestos = vcat(resultados_compuestos, resultados_catboost)
+
+
+=#
+println("Evaluando en test: Hard Voting")
+resultados_voting = evaluate_hard_voting(
+    SVMClassifier(cost=0.5),
+    train_data,
+    test_data,
+    feature_cols;
+    model_name="Hard Voting 3 x SVM C=0.5"
+)
+
+resultados_compuestos = vcat(resultados_compuestos, resultados_voting)
+
+
+# Tabla final: mejores de cada tipo + modelos compuestos
+tabla_test = vcat(
+    select(resultados_test, :model, :accuracy, :macro_f1),
+    select(resultados_compuestos, :model, :accuracy, :macro_f1)
+)
+sort!(tabla_test, :macro_f1, rev=true)
+
+println("\n========== RESULTADOS FINALES EN TEST ==========")
+show(stdout, tabla_test; allrows=true, allcols=true, truncate=0)
+println()
+
+
+# ==============================================================================
+# 5. VISUALIZACION DE LOS DATOS
+# ==============================================================================
+
+Pkg.add(["Plots", "ManifoldLearning"])
+using Plots
+import ManifoldLearning
+
+# carpeta donde se guardan las figuras
+mkpath("figuras")
+
+
+
+
+# cogemos 2000 instancias de entrenamiento y 1000 de test al azar
+Random.seed!(104)
+idx_train_vis = shuffle(1:nrow(train_data))[1:2000]
+idx_test_vis = shuffle(1:nrow(test_data))[1:1000]
+
+train_vis = train_data[idx_train_vis, :]
+test_vis = test_data[idx_test_vis, :]
+
+X_train_vis, y_train_vis = prepare_xy(train_vis, feature_cols)
+X_test_vis, y_test_vis = prepare_xy(test_vis, feature_cols)
+
+# normalizamos con los minimos y maximos del entrenamiento
+minmax_vis = MLJ.machine(MinMaxNode(), X_train_vis)
+MLJ.fit!(minmax_vis, verbosity=0)
+
+X_train_vis = MLJ.transform(minmax_vis, X_train_vis)
+X_test_vis = MLJ.transform(minmax_vis, X_test_vis)
+
+
+X_train_matriz = MLJ.matrix(X_train_vis)
+X_test_matriz = MLJ.matrix(X_test_vis)
+
+
+
+
+# dibuja la proyeccion de entrenamiento y la de test una al lado de la otra
+function dibujar_proyeccion(nombre, train_2d, test_2d, y_train, y_test)
+
+    grafico_train = scatter(train_2d[:, 1], train_2d[:, 2],
+        group=string.(y_train), markersize=2,
+        title=nombre * " - entrenamiento")
+
+    grafico_test = scatter(test_2d[:, 1], test_2d[:, 2],
+        group=string.(y_test), markersize=2,
+        title=nombre * " - test", legend=false)
+
+    grafico = plot(grafico_train, grafico_test, layout=(1, 2), size=(1200, 450))
+
+    savefig(grafico, "figuras/proyeccion_" * nombre * ".png")
+    display(grafico)
+end
+
+
+# t-SNE, Isomap y LLE no pueden proyectar datos nuevos.
+# Para cada punto de test buscamos sus k vecinos mas cercanos de entrenamiento
+# y lo colocamos en la media de sus posiciones en 2D
+function proyectar_test_por_vecinos(X_train, train_2d, X_test; k=10)
+
+    n_train = size(X_train, 1)
+    n_test = size(X_test, 1)
+    test_2d = zeros(n_test, 2)
+
+    for i in 1:n_test
+
+        # distancia euclidea del punto de test a cada punto de entrenamiento
+        distancias = zeros(n_train)
+        for j in 1:n_train
+            distancias[j] = sqrt(sum((X_train[j, :] .- X_test[i, :]) .^ 2))
+        end
+
+        # los k vecinos mas cercanos
+        vecinos = sortperm(distancias)[1:k]
+
+        # posicion media de los vecinos
+        test_2d[i, 1] = mean(train_2d[vecinos, 1])
+        test_2d[i, 2] = mean(train_2d[vecinos, 2])
+    end
+
+    return test_2d
+end
+
+
+#  PCA
+
+pca_mach = MLJ.machine(PCA(maxoutdim=2), X_train_vis)
+MLJ.fit!(pca_mach, verbosity=0)
+
+pca_train = MLJ.matrix(MLJ.transform(pca_mach, X_train_vis))
+pca_test = MLJ.matrix(MLJ.transform(pca_mach, X_test_vis))
+
+dibujar_proyeccion("PCA", pca_train, pca_test, y_train_vis, y_test_vis)
+
+
+#  LDA
+
+lda_mach = MLJ.machine(LDA(outdim=2, regcoef=1e-6), X_train_vis, y_train_vis)
+MLJ.fit!(lda_mach, verbosity=0)
+
+lda_train = MLJ.matrix(MLJ.transform(lda_mach, X_train_vis))
+lda_test = MLJ.matrix(MLJ.transform(lda_mach, X_test_vis))
+
+dibujar_proyeccion("LDA", lda_train, lda_test, y_train_vis, y_test_vis)
+
+
+#  ICA
+
+ica_modelo = ICA(outdim=2, alg=:fastica, fun=:gaus, maxiter=5000, tol=1e-2)
+ica_mach = MLJ.machine(ica_modelo, X_train_vis)
+MLJ.fit!(ica_mach, verbosity=0)
+
+ica_train = MLJ.matrix(MLJ.transform(ica_mach, X_train_vis))
+ica_test = MLJ.matrix(MLJ.transform(ica_mach, X_test_vis))
+
+dibujar_proyeccion("ICA", ica_train, ica_test, y_train_vis, y_test_vis)
+
+
+#  t-SNE
+
+# ManifoldLearning trabaja con las instancias en columnas, por eso trasponemos
+println("Calculando t-SNE...")
+Random.seed!(104)
+tsne_modelo = ManifoldLearning.fit(ManifoldLearning.TSNE, Matrix(X_train_matriz'); maxoutdim=2)
+
+tsne_train = Matrix(ManifoldLearning.predict(tsne_modelo)')
+tsne_test = proyectar_test_por_vecinos(X_train_matriz, tsne_train, X_test_matriz)
+
+dibujar_proyeccion("t-SNE", tsne_train, tsne_test, y_train_vis, y_test_vis)
+
+
+## 5.7 Datos para Isomap y LLE sin filas repetidas
+
+# Isomap y LLE fallan con puntos repetidos (distancia 0 entre ellos),
+# asi que quitamos las filas duplicadas de la muestra de entrenamiento
+filas_unicas = unique(i -> round.(X_train_matriz[i, :], digits=6), 1:size(X_train_matriz, 1))
+
+X_manifold = X_train_matriz[filas_unicas, :]
+y_manifold = y_train_vis[filas_unicas]
+
+println("Instancias de entrenamiento sin duplicados: ", length(filas_unicas))
+
+
+## 5.8 Isomap
+
+println("Calculando Isomap...")
+isomap_modelo = ManifoldLearning.fit(ManifoldLearning.Isomap, Matrix(X_manifold'); maxoutdim=2)
+isomap_train = Matrix(ManifoldLearning.predict(isomap_modelo)')
+
+# comprobacion: la proyeccion no debe tener valores NaN o infinitos
+println("Valores no validos en Isomap: ", count(x -> !isfinite(x), isomap_train))
+
+puntos_isomap = ManifoldLearning.vertices(isomap_modelo)
+println("Puntos proyectados por Isomap: ", length(puntos_isomap))
+
+isomap_test = proyectar_test_por_vecinos(X_manifold[puntos_isomap, :], isomap_train, X_test_matriz)
+
+dibujar_proyeccion("Isomap", isomap_train, isomap_test, y_manifold[puntos_isomap], y_test_vis)
+
+
+## 5.9 LLE
+
+println("Calculando LLE...")
+lle_modelo = ManifoldLearning.fit(ManifoldLearning.LLE, Matrix(X_manifold'); maxoutdim=2)
+lle_train = Matrix(ManifoldLearning.predict(lle_modelo)')
+
+println("Valores no validos en LLE: ", count(x -> !isfinite(x), lle_train))
+
+puntos_lle = ManifoldLearning.vertices(lle_modelo)
+println("Puntos proyectados por LLE: ", length(puntos_lle))
+
+lle_test = proyectar_test_por_vecinos(X_manifold[puntos_lle, :], lle_train, X_test_matriz)
+
+dibujar_proyeccion("LLE", lle_train, lle_test, y_manifold[puntos_lle], y_test_vis)
