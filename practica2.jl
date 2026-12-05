@@ -2111,22 +2111,16 @@ isomap_train = Matrix(ManifoldLearning.predict(isomap_modelo)')
 
 println("Puntos proyectados por Isomap: ", length(puntos_isomap))
 
-# comprobacion: no basta con que no haya NaN o infinitos,
-# la proyeccion tampoco puede estar colapsada en un unico punto
 println("Valores no validos en Isomap: ", count(x -> !isfinite(x), isomap_train))
 rango_isomap = vec(maximum(isomap_train, dims=1) .- minimum(isomap_train, dims=1))
 println("Rango de la proyeccion Isomap: ", rango_isomap)
 @assert all(rango_isomap .> 1e-8) "La proyeccion Isomap esta colapsada"
 
-# puntos aislados que Isomap deja fuera del grafo de vecinos
 excluidos_isomap = setdiff(1:size(X_manifold, 1), puntos_isomap)
 println("Puntos excluidos por Isomap: ", length(excluidos_isomap))
 println("  gases: ", countmap(string.(y_manifold[excluidos_isomap])))
 println("  batches: ", countmap(train_vis.batch[filas_unicas][excluidos_isomap]))
 
-# A diferencia de t-SNE y LLE, Isomap si permite proyectar datos nuevos:
-# la geodesica de cada punto de test se obtiene a traves de sus k vecinos de
-# entrenamiento y se proyecta con los autovectores aprendidos en entrenamiento
 isomap_test = Matrix(ManifoldLearning.predict(isomap_modelo, Matrix(X_test_matriz'))')
 
 dibujar_proyeccion("Isomap", isomap_train, isomap_test, y_manifold[puntos_isomap], y_test_vis)
@@ -2146,3 +2140,445 @@ println("Puntos proyectados por LLE: ", length(puntos_lle))
 lle_test = proyectar_test_por_vecinos(X_manifold[puntos_lle, :], lle_train, X_test_matriz)
 
 dibujar_proyeccion("LLE", lle_train, lle_test, y_manifold[puntos_lle], y_test_vis)
+
+
+
+
+
+
+
+
+# ==============================================================================
+# 6. SIGNIFICACION DE LAS VARIABLES (Random Forest y XGBoost)
+# ==============================================================================
+#
+# Todo este apartado usa UNICAMENTE los batches de entrenamiento (1-9).
+# El batch de test (10) no se usa ni para calcular importancias ni para medir
+# la deriva, para no introducir informacion del test en ningun analisis.
+#
+# No se aplica Min-Max: los arboles son invariantes a transformaciones
+# monotonas de cada variable y aqui no se evalua sobre datos nuevos, asi que
+# las importancias serian exactamente las mismas con o sin normalizar.
+
+
+## 6.1 Nombres descriptivos de las variables
+
+tipos_caracteristica = ["DR", "|DR|", "EMAi0.001", "EMAi0.01", "EMAi0.1",
+                        "EMAd0.001", "EMAd0.01", "EMAd0.1"]
+
+sensor_de_variable(j) = (j - 1) ÷ 8 + 1
+tipo_de_variable(j) = (j - 1) % 8 + 1
+
+nombres_variables = [
+    "S" * lpad(sensor_de_variable(j), 2, '0') * "_" * tipos_caracteristica[tipo_de_variable(j)]
+    for j in eachindex(feature_cols)]
+
+etiquetas_sensores = ["S" * lpad(s, 2, '0') for s in 1:16]
+
+
+## 6.2 Funciones auxiliares
+
+crear_rf_importancia() = RandomForestClassifier(n_trees=500, max_depth=10, rng=104)
+
+crear_xgb_importancia() = XGBoostClassifier(importance_type="total_gain", seed=104)
+
+function calcular_importancias(modelo, df, feature_cols)
+
+    X, y = prepare_xy(df, feature_cols)
+
+    mach = MLJ.machine(modelo, X, y)
+    MLJ.fit!(mach, verbosity=0)
+
+    pares = MLJBase.feature_importances(mach)
+    pares === nothing && error("El modelo no proporciona importancias de variables")
+
+    diccionario = Dict(Symbol(k) => Float64(v) for (k, v) in pares)
+    valores = [get(diccionario, col, 0.0) for col in feature_cols]
+
+    total = sum(valores)
+    return total > 0 ? valores ./ total : valores
+end
+
+
+ranking_importancia(v) = invperm(sortperm(v, rev=true))
+
+importancia_por_sensor(v) = [sum(v[sensor_de_variable.(eachindex(v)) .== s]) for s in 1:16]
+importancia_por_tipo(v) = [sum(v[tipo_de_variable.(eachindex(v)) .== t]) for t in 1:8]
+
+solapamiento_top(a, b, k) =
+    length(intersect(sortperm(a, rev=true)[1:k], sortperm(b, rev=true)[1:k])) / k
+
+
+## 6.3 Importancia global (entrenamiento con los batches 1-9)
+
+println("\n========== IMPORTANCIA DE VARIABLES (BATCHES 1-9) ==========")
+
+println("Entrenando Random Forest...")
+importancia_rf = calcular_importancias(crear_rf_importancia(), train_data, feature_cols)
+
+println("Entrenando XGBoost...")
+importancia_xgb = calcular_importancias(crear_xgb_importancia(), train_data, feature_cols)
+
+importancia_media = (importancia_rf .+ importancia_xgb) ./ 2
+orden_importancia = sortperm(importancia_media, rev=true)
+
+rho_rf_xgb = corspearman(importancia_rf, importancia_xgb)
+
+println("Correlacion de Spearman entre los rankings de RF y XGBoost: ", round(rho_rf_xgb, digits=3))
+println("Variables comunes en el top-10: ", round(Int, 100 * solapamiento_top(importancia_rf, importancia_xgb, 10)), "%")
+println("Variables comunes en el top-20: ", round(Int, 100 * solapamiento_top(importancia_rf, importancia_xgb, 20)), "%")
+println("Variables con importancia 0 en XGBoost: ", count(iszero, importancia_xgb))
+
+
+## 6.4 Puntuacion de deriva de cada variable
+
+function eta_cuadrado(valores, grupos)
+    media = mean(valores)
+    sst = sum((valores .- media) .^ 2)
+    sst == 0 && return 0.0
+    ssb = sum(count(==(g), grupos) * (mean(valores[grupos .== g]) - media)^2
+              for g in unique(grupos))
+    return ssb / sst
+end
+
+function residuos_concentracion(x, concentracion)
+    A = hcat(ones(length(x)), log.(concentracion))
+    return x .- A * (A \ x)
+end
+
+function puntuacion_deriva(df, feature_cols)
+    gases = sort(unique(df.gas))
+
+    return map(feature_cols) do col
+        etas = Float64[]
+        for g in gases
+            filas = df.gas .== g
+            length(unique(df.batch[filas])) < 2 && continue
+            r = residuos_concentracion(Float64.(df[filas, col]), df.concentration_ppmv[filas])
+            push!(etas, eta_cuadrado(r, df.batch[filas]))
+        end
+        isempty(etas) ? 0.0 : mean(etas)
+    end
+end
+
+deriva_variables = puntuacion_deriva(train_data, feature_cols)
+
+
+## 6.5 Tablas de importancia
+
+tabla_importancia = DataFrame(
+    variable = nombres_variables,
+    columna = String.(feature_cols),
+    importancia_rf = importancia_rf,
+    ranking_rf = ranking_importancia(importancia_rf),
+    importancia_xgb = importancia_xgb,
+    ranking_xgb = ranking_importancia(importancia_xgb),
+    importancia_media = importancia_media,
+    deriva = deriva_variables
+)
+sort!(tabla_importancia, :importancia_media, rev=true)
+
+println("\nTop 20 variables (media de RF y XGBoost):")
+show(stdout, first(tabla_importancia, 20); allrows=true, allcols=true, truncate=0)
+println()
+
+tabla_sensores = DataFrame(
+    sensor = etiquetas_sensores,
+    importancia_rf = importancia_por_sensor(importancia_rf),
+    importancia_xgb = importancia_por_sensor(importancia_xgb),
+    deriva_media = [mean(deriva_variables[sensor_de_variable.(eachindex(feature_cols)) .== s]) for s in 1:16]
+)
+
+println("\nImportancia y deriva por sensor:")
+show(stdout, sort(tabla_sensores, :importancia_rf, rev=true); allrows=true, allcols=true, truncate=0)
+println()
+
+tabla_tipos = DataFrame(
+    tipo = tipos_caracteristica,
+    importancia_rf = importancia_por_tipo(importancia_rf),
+    importancia_xgb = importancia_por_tipo(importancia_xgb),
+    deriva_media = [mean(deriva_variables[tipo_de_variable.(eachindex(feature_cols)) .== t]) for t in 1:8]
+)
+
+println("\nImportancia y deriva por tipo de caracteristica:")
+show(stdout, sort(tabla_tipos, :importancia_rf, rev=true); allrows=true, allcols=true, truncate=0)
+println()
+
+println("\nConcordancia RF-XGBoost por sensor (rho de Spearman): ",
+    round(corspearman(tabla_sensores.importancia_rf, tabla_sensores.importancia_xgb), digits=3))
+println("Concordancia RF-XGBoost por tipo de caracteristica (rho de Spearman): ",
+    round(corspearman(tabla_tipos.importancia_rf, tabla_tipos.importancia_xgb), digits=3))
+
+top3_sensores = sortperm(tabla_sensores.importancia_rf .+ tabla_sensores.importancia_xgb, rev=true)[1:3]
+println("Importancia acumulada de los 3 sensores principales (",
+    join(etiquetas_sensores[top3_sensores], ", "), "): RF = ",
+    round(sum(tabla_sensores.importancia_rf[top3_sensores]), digits=3), " | XGBoost = ",
+    round(sum(tabla_sensores.importancia_xgb[top3_sensores]), digits=3))
+
+
+## 6.6 Graficos de importancia global
+
+function grafico_top_importancia(importancias, titulo, color; k=20)
+    orden = sortperm(importancias, rev=true)[1:k]
+    return bar(1:k, importancias[orden];
+        xticks=(1:k, nombres_variables[orden]), xrotation=60, xtickfontsize=7,
+        color=color, legend=false, title=titulo, ylabel="importancia normalizada")
+end
+
+function barras_agrupadas(a, b, etiquetas, titulo)
+    x = 1:length(a)
+    p = bar(x .- 0.2, a; bar_width=0.4, label="Random Forest", title=titulo,
+        xticks=(x, etiquetas), xrotation=45, ylabel="importancia acumulada")
+    bar!(p, x .+ 0.2, b; bar_width=0.4, label="XGBoost")
+    return p
+end
+
+grafico_importancia_global = plot(
+    grafico_top_importancia(importancia_rf, "Random Forest (reduccion de impureza): top 20",
+        palette(:default)[1]),
+    grafico_top_importancia(importancia_xgb, "XGBoost (total gain): top 20",
+        palette(:default)[2]),
+    layout=(2, 1), size=(1100, 900), left_margin=8Plots.mm, bottom_margin=12Plots.mm)
+
+savefig(grafico_importancia_global, "figuras/importancia_top20.png")
+display(grafico_importancia_global)
+
+grafico_sensor_tipo = plot(
+    barras_agrupadas(tabla_sensores.importancia_rf, tabla_sensores.importancia_xgb,
+        etiquetas_sensores, "Importancia por sensor"),
+    barras_agrupadas(tabla_tipos.importancia_rf, tabla_tipos.importancia_xgb,
+        tipos_caracteristica, "Importancia por tipo de caracteristica"),
+    layout=(1, 2), size=(1400, 450), left_margin=5Plots.mm, bottom_margin=10Plots.mm)
+
+savefig(grafico_sensor_tipo, "figuras/importancia_sensor_tipo.png")
+display(grafico_sensor_tipo)
+
+
+## 6.7 Estabilidad de la importancia entre batches
+
+# se entrena un modelo independiente con cada batch de entrenamiento
+batches_importancia = sort(unique(train_data.batch))
+
+function importancias_por_batch(crear_modelo, df, feature_cols, batches)
+    return hcat([calcular_importancias(crear_modelo(), df[df.batch .== b, :], feature_cols)
+                 for b in batches]...)
+end
+
+println("\nCalculando importancias por batch (Random Forest)...")
+importancia_batches_rf = importancias_por_batch(crear_rf_importancia, train_data, feature_cols, batches_importancia)
+
+println("Calculando importancias por batch (XGBoost)...")
+importancia_batches_xgb = importancias_por_batch(crear_xgb_importancia, train_data, feature_cols, batches_importancia)
+
+correlacion_entre_batches(M) =
+    [corspearman(M[:, i], M[:, j]) for i in axes(M, 2), j in axes(M, 2)]
+
+
+solapamiento_entre_batches(M, k) =
+    [solapamiento_top(M[:, i], M[:, j], k) for i in axes(M, 2), j in axes(M, 2)]
+
+
+correlacion_por_distancia(C) =
+    [mean(C[i, i + d] for i in 1:(size(C, 1) - d)) for d in 1:(size(C, 1) - 1)]
+
+function frecuencia_top(M, k)
+    conteo = zeros(Int, size(M, 1))
+    for b in axes(M, 2)
+        conteo[sortperm(M[:, b], rev=true)[1:k]] .+= 1
+    end
+    return conteo
+end
+
+correlacion_batches_rf = correlacion_entre_batches(importancia_batches_rf)
+correlacion_batches_xgb = correlacion_entre_batches(importancia_batches_xgb)
+
+distancia_rf = correlacion_por_distancia(correlacion_batches_rf)
+distancia_xgb = correlacion_por_distancia(correlacion_batches_xgb)
+
+top10_distancia_rf = correlacion_por_distancia(solapamiento_entre_batches(importancia_batches_rf, 10))
+top10_distancia_xgb = correlacion_por_distancia(solapamiento_entre_batches(importancia_batches_xgb, 10))
+
+println("\nSimilitud media de las importancias segun la distancia entre batches:")
+show(stdout, DataFrame(
+        distancia = 1:length(distancia_rf),
+        pares = length(batches_importancia) .- (1:length(distancia_rf)),
+        rho_rf = distancia_rf,
+        rho_xgb = distancia_xgb,
+        top10_comun_rf = top10_distancia_rf,
+        top10_comun_xgb = top10_distancia_xgb);
+    allrows=true, allcols=true, truncate=0)
+println()
+
+println("\nCorrelacion de cada batch con la importancia global:")
+show(stdout, DataFrame(
+        batch = batches_importancia,
+        instancias = [count(==(b), train_data.batch) for b in batches_importancia],
+        rho_rf = [corspearman(importancia_batches_rf[:, i], importancia_rf) for i in eachindex(batches_importancia)],
+        rho_xgb = [corspearman(importancia_batches_xgb[:, i], importancia_xgb) for i in eachindex(batches_importancia)]);
+    allrows=true, allcols=true, truncate=0)
+println()
+
+tabla_estabilidad = DataFrame(
+    variable = nombres_variables,
+    top10_batches_rf = frecuencia_top(importancia_batches_rf, 10),
+    top10_batches_xgb = frecuencia_top(importancia_batches_xgb, 10),
+    importancia_media = importancia_media,
+    deriva = deriva_variables
+)
+sort!(tabla_estabilidad, [:top10_batches_rf, :top10_batches_xgb], rev=true)
+
+println("\nVariables que mas veces aparecen en el top-10 de cada batch (de ", length(batches_importancia), " batches):")
+show(stdout, first(tabla_estabilidad, 15); allrows=true, allcols=true, truncate=0)
+println()
+
+
+## 6.8 Graficos de estabilidad
+
+function heatmap_correlacion(C, batches, titulo)
+    n = size(C, 1)
+    anotaciones = [(j, i, Plots.text(string(round(C[i, j], digits=2)), 7,
+                                     abs(C[i, j]) > 0.6 ? :white : :black))
+                   for i in 1:n for j in 1:n]
+    return heatmap(1:n, 1:n, C; c=:balance, clims=(-1, 1), yflip=true,
+        xticks=(1:n, string.(batches)), yticks=(1:n, string.(batches)),
+        xlabel="batch", ylabel="batch", title=titulo, annotations=anotaciones)
+end
+
+grafico_distancia = plot(1:length(distancia_rf), distancia_rf;
+    marker=:circle, color=palette(:default)[1], label="RF (rho de Spearman)",
+    xticks=1:length(distancia_rf), ylims=(0, 1),
+    xlabel="distancia entre batches", ylabel="similitud media",
+    title="Similitud de importancias vs distancia temporal")
+plot!(grafico_distancia, 1:length(distancia_xgb), distancia_xgb;
+    marker=:circle, color=palette(:default)[2], label="XGBoost (rho de Spearman)")
+plot!(grafico_distancia, 1:length(top10_distancia_rf), top10_distancia_rf;
+    marker=:square, linestyle=:dash, color=palette(:default)[1], label="RF (fraccion top-10 comun)")
+plot!(grafico_distancia, 1:length(top10_distancia_xgb), top10_distancia_xgb;
+    marker=:square, linestyle=:dash, color=palette(:default)[2], label="XGBoost (fraccion top-10 comun)")
+
+grafico_estabilidad = plot(
+    heatmap_correlacion(correlacion_batches_rf, batches_importancia, "RF: rho de Spearman entre batches"),
+    heatmap_correlacion(correlacion_batches_xgb, batches_importancia, "XGBoost: rho de Spearman entre batches"),
+    grafico_distancia,
+    layout=(1, 3), size=(1800, 520), left_margin=5Plots.mm, bottom_margin=6Plots.mm)
+
+savefig(grafico_estabilidad, "figuras/estabilidad_importancia_batches.png")
+display(grafico_estabilidad)
+
+# importancia acumulada por sensor en cada batch (matriz 16 x numero de batches)
+sensores_por_batch(M) = hcat([importancia_por_sensor(M[:, b]) for b in axes(M, 2)]...)
+
+function heatmap_sensores(M, batches, titulo)
+    return heatmap(1:length(batches), 1:16, sensores_por_batch(M); c=:viridis, yflip=true,
+        xticks=(1:length(batches), string.(batches)), yticks=(1:16, etiquetas_sensores),
+        xlabel="batch", title=titulo)
+end
+
+grafico_sensores_batches = plot(
+    heatmap_sensores(importancia_batches_rf, batches_importancia, "RF: importancia por sensor y batch"),
+    heatmap_sensores(importancia_batches_xgb, batches_importancia, "XGBoost: importancia por sensor y batch"),
+    layout=(1, 2), size=(1300, 550), left_margin=5Plots.mm, bottom_margin=5Plots.mm)
+
+savefig(grafico_sensores_batches, "figuras/importancia_sensor_batch.png")
+display(grafico_sensores_batches)
+
+
+## 6.9 Relacion entre importancia y deriva
+
+top20_importancia = orden_importancia[1:20]
+rho_importancia_deriva = corspearman(importancia_media, deriva_variables)
+
+println("\n========== IMPORTANCIA FRENTE A DERIVA ==========")
+println("Correlacion de Spearman importancia-deriva (128 variables): ", round(rho_importancia_deriva, digits=3))
+println("Deriva media del top-20: ", round(mean(deriva_variables[top20_importancia]), digits=3),
+    " | deriva media de todas las variables: ", round(mean(deriva_variables), digits=3))
+println("Deriva minima: ", nombres_variables[argmin(deriva_variables)], " = ",
+    round(minimum(deriva_variables), digits=3), " | deriva maxima: ",
+    nombres_variables[argmax(deriva_variables)], " = ", round(maximum(deriva_variables), digits=3))
+
+# dentro del top-20, variables mas y menos afectadas por la deriva
+top20_por_deriva = top20_importancia[sortperm(deriva_variables[top20_importancia])]
+println("Top-20 con MENOS deriva: ", join(nombres_variables[top20_por_deriva[1:5]], ", "))
+println("Top-20 con MAS deriva:   ", join(nombres_variables[reverse(top20_por_deriva)[1:5]], ", "))
+
+# se etiquetan las 10 variables mas importantes
+etiquetas_dispersion = fill("", length(feature_cols))
+etiquetas_dispersion[orden_importancia[1:10]] .= nombres_variables[orden_importancia[1:10]]
+
+grafico_importancia_deriva = scatter(importancia_media, deriva_variables;
+    series_annotations=Plots.text.(etiquetas_dispersion, 6, :left),
+    markersize=3, legend=false, size=(950, 600), left_margin=5Plots.mm,
+    xlims=(0, 1.2 * maximum(importancia_media)),
+    xlabel="importancia media (RF + XGBoost)",
+    ylabel="deriva (eta^2 del batch por gas, sin efecto de concentracion)",
+    title="Importancia frente a deriva temporal (batches 1-9)")
+hline!(grafico_importancia_deriva, [median(deriva_variables)]; linestyle=:dash, color=:gray)
+vline!(grafico_importancia_deriva, [importancia_media[orden_importancia[20]]]; linestyle=:dash, color=:gray)
+
+savefig(grafico_importancia_deriva, "figuras/importancia_vs_deriva.png")
+display(grafico_importancia_deriva)
+
+
+# evolucion por batch de una variable
+function medianas_ajustadas_por_batch(df, col, batches)
+    gases = sort(unique(df.gas))
+    M = fill(NaN, length(batches), length(gases))
+
+    for (jg, g) in enumerate(gases)
+        filas = df.gas .== g
+        x = Float64.(df[filas, col])
+        lc = log.(df.concentration_ppmv[filas])
+        coeficientes = hcat(ones(length(x)), lc) \ x
+        x_ajustado = x .- coeficientes[2] .* (lc .- mean(lc))
+        batches_gas = df.batch[filas]
+
+        for (ib, b) in enumerate(batches)
+            if any(==(b), batches_gas)
+                M[ib, jg] = median(x_ajustado[batches_gas .== b])
+            end
+        end
+    end
+
+    return M, gases
+end
+
+function grafico_evolucion_variable(j, subtitulo)
+    M, gases = medianas_ajustadas_por_batch(train_data, feature_cols[j], batches_importancia)
+    return plot(batches_importancia, M; label=permutedims(gases), marker=:circle,
+        xticks=batches_importancia, xlabel="batch", ylabel="mediana ajustada",
+        title=nombres_variables[j] * " (" * subtitulo * ", deriva = " *
+              string(round(deriva_variables[j], digits=2)) * ")",
+        titlefontsize=10, legend=:outertopright)
+end
+
+grafico_evolucion = plot(
+    grafico_evolucion_variable(reverse(top20_por_deriva)[1], "top-20 con mas deriva"),
+    grafico_evolucion_variable(top20_por_deriva[1], "top-20 con menos deriva"),
+    layout=(1, 2), size=(1500, 480), left_margin=6Plots.mm, bottom_margin=6Plots.mm)
+
+savefig(grafico_evolucion, "figuras/evolucion_variables_batches.png")
+display(grafico_evolucion)
+
+
+## 6.10 Resumen para la memoria
+
+println("\n========== RESUMEN SIGNIFICACION DE VARIABLES ==========")
+println("Top-5 RF:      ", join(nombres_variables[sortperm(importancia_rf, rev=true)[1:5]], ", "))
+println("Top-5 XGBoost: ", join(nombres_variables[sortperm(importancia_xgb, rev=true)[1:5]], ", "))
+println("Sensor mas importante (RF / XGBoost): ",
+    etiquetas_sensores[argmax(tabla_sensores.importancia_rf)], " / ",
+    etiquetas_sensores[argmax(tabla_sensores.importancia_xgb)])
+println("Tipo mas importante (RF / XGBoost): ",
+    tipos_caracteristica[argmax(tabla_tipos.importancia_rf)], " / ",
+    tipos_caracteristica[argmax(tabla_tipos.importancia_xgb)])
+println("rho RF-XGBoost (global): ", round(rho_rf_xgb, digits=3))
+println("rho medio entre batches consecutivos (RF / XGBoost): ",
+    round(distancia_rf[1], digits=3), " / ", round(distancia_xgb[1], digits=3))
+println("rho medio entre los batches mas alejados (RF / XGBoost): ",
+    round(distancia_rf[end], digits=3), " / ", round(distancia_xgb[end], digits=3),
+    "  (un solo par: batch 1 frente a batch 9)")
+println("top-10 comun entre batches consecutivos (RF / XGBoost): ",
+    round(top10_distancia_rf[1], digits=3), " / ", round(top10_distancia_xgb[1], digits=3))
+println("top-10 comun entre los batches mas alejados (RF / XGBoost): ",
+    round(top10_distancia_rf[end], digits=3), " / ", round(top10_distancia_xgb[end], digits=3))
+println("rho importancia-deriva: ", round(rho_importancia_deriva, digits=3))
