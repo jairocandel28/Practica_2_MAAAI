@@ -1,47 +1,47 @@
+
+# ==============================================================================
+# 0. PAQUETES
+# ==============================================================================
+# Se instalan solo los paquetes que falten, para no recalcular las
+# dependencias en cada ejecucion
+
 using Pkg
-Pkg.add("DataFrames")
+
+paquetes_necesarios = [
+    "DataFrames", "StatsBase", "CategoricalArrays", "Tables", "HypothesisTests",
+    "Distributions", "MLJ", "MLJBase", "MLJModelInterface", "MLJLinearModels",
+    "MLJFlux", "Flux", "Optimisers", "MultivariateStats",
+    "MLJMultivariateStatsInterface", "NearestNeighborModels",
+    "LIBSVM", "MLJLIBSVMInterface", "DecisionTree", "MLJDecisionTreeInterface",
+    "EvoTrees", "XGBoost", "MLJXGBoostInterface", "LightGBM", "CatBoost",
+    "CondaPkg", "Plots", "ManifoldLearning"
+]
+
+paquetes_instalados = keys(Pkg.project().dependencies)
+paquetes_que_faltan = filter(p -> !(p in paquetes_instalados), paquetes_necesarios)
+
+if !isempty(paquetes_que_faltan)
+    println("Instalando paquetes: ", paquetes_que_faltan)
+    Pkg.add(paquetes_que_faltan)
+end
+
+using Pkg
 using DataFrames
-
 using Pkg
-Pkg.add("StatsBase")
-
 using Pkg
-
-Pkg.add([
-    "MLJBase",
-    "HypothesisTests",
-    "Tables",
-    "CategoricalArrays"
-])
 using CategoricalArrays
-
 using Pkg
-Pkg.add("MLJLinearModels")
-
 using Statistics
 using Random
 using Pkg
-
-Pkg.add("MLJ")
-Pkg.add("MLJModelInterface")
 using MLJ
 import MLJModelInterface
 import MLJBase
-
-Pkg.add([
-    "MLJFlux",
-    "Flux",
-    "Optimisers"
-])
 using MLJFlux
 import Flux
 import Optimisers
-
-Pkg.add(["MultivariateStats", "MLJMultivariateStatsInterface", "NearestNeighborModels"])
 Random.seed!(104)
-
-# SVM de LIBSVM (es lo unico que usabamos de firmas.jl)
-Pkg.add(["LIBSVM", "MLJLIBSVMInterface"])
+# SVM de LIBSVM 
 using LIBSVM, MLJLIBSVMInterface
 using StatsBase
 SVMClassifier = MLJ.@load SVC pkg=LIBSVM verbosity=0
@@ -1603,8 +1603,6 @@ println()
 
 # --- Modelos de Ensemble ---
 
-Pkg.add(["DecisionTree", "MLJDecisionTreeInterface", "EvoTrees"])
-
 AdaBoostStumpClassifier = MLJ.@load AdaBoostStumpClassifier pkg=DecisionTree verbosity=0
 EvoTreeClassifier       = MLJ.@load EvoTreeClassifier pkg=EvoTrees verbosity=0
 
@@ -1807,7 +1805,6 @@ println()
 # 4.4 MODELOS COMPUESTOS (evaluacion en test)
 # ==============================================================================
 
-Pkg.add(["XGBoost", "MLJXGBoostInterface", "LightGBM", "CatBoost", "CondaPkg"])
 using CondaPkg
 CondaPkg.add("pandas"; version="<3")
 using StatsBase
@@ -1955,7 +1952,7 @@ println()
 # 5. VISUALIZACION DE LOS DATOS
 # ==============================================================================
 
-Pkg.add(["Plots", "ManifoldLearning"])
+
 using Plots
 import ManifoldLearning
 
@@ -2608,7 +2605,6 @@ println("rho importancia-deriva: ", round(rho_importancia_deriva, digits=3))
 # No se usa Wilcoxon por parejas: con solo 5 folds su p-valor minimo es
 # 0.0625, asi que nunca podria salir significativo al 5 %.
 
-Pkg.add("Distributions")
 import Distributions
 
 
@@ -2740,3 +2736,82 @@ bar!(grafico_cv_test, posiciones .+ 0.2, comparacion.macro_f1_test;
 savefig(grafico_cv_test, "figuras/cv_frente_a_test.png")
 display(grafico_cv_test)
 
+
+# ==============================================================================
+# 8. VALIDACION INCORRECTA (ALEATORIA) FRENTE A LA CORRECTA (POR BATCHES)
+# ==============================================================================
+## 8.1 Folds aleatorios
+
+Random.seed!(104)
+indices_mezclados = shuffle(1:nrow(train_data))
+tamano_fold = ceil(Int, nrow(train_data) / 5)
+
+folds_aleatorios = []
+
+for i in 1:5
+    inicio = (i - 1) * tamano_fold + 1
+    fin = min(i * tamano_fold, nrow(train_data))
+
+    indices_validacion = indices_mezclados[inicio:fin]
+    indices_entrenamiento = setdiff(indices_mezclados, indices_validacion)
+
+    push!(folds_aleatorios,
+        (train = train_data[indices_entrenamiento, :],
+         validation = train_data[indices_validacion, :]))
+end
+
+
+## 8.2 Comparacion
+
+modelos_validacion = ["KNN k=10 sin filtro", "ANOVA + PCA + MLP [50]"]
+
+tabla_validacion = DataFrame(
+    model = String[],
+    cv_por_batches = Float64[],
+    cv_aleatoria = Float64[],
+    test = Float64[]
+)
+
+for nombre in modelos_validacion
+
+    println("Evaluando con validacion aleatoria: ", nombre)
+    resultados_aleatorios = evaluadores[nombre](folds_aleatorios, nombre)
+
+    # macro-F1 media con la validacion correcta (ya calculada antes)
+    f1_por_batches = resumen_cv.macro_f1_media[resumen_cv.model .== nombre][1]
+
+    # macro-F1 en test: si ya se calculo en el apartado 4 se reutiliza
+    if any(resultados_test.model .== nombre)
+        f1_test = resultados_test.macro_f1[resultados_test.model .== nombre][1]
+    else
+        f1_test = evaluadores[nombre](fold_final, nombre).macro_f1[1]
+    end
+
+    push!(tabla_validacion,
+        (nombre, f1_por_batches, mean(resultados_aleatorios.macro_f1), f1_test))
+end
+
+println("\n========== VALIDACION ALEATORIA FRENTE A VALIDACION POR BATCHES ==========")
+show(stdout, tabla_validacion; allrows=true, allcols=true, truncate=0)
+println()
+
+
+## 8.3 Grafico
+
+posiciones_val = collect(1:nrow(tabla_validacion))
+
+grafico_validacion = bar(posiciones_val .- 0.27, tabla_validacion.cv_aleatoria;
+    bar_width=0.27, label="CV aleatoria (incorrecta)",
+    xticks=(posiciones_val, tabla_validacion.model),
+    ylims=(0, 1), ylabel="macro-F1",
+    title="Validación aleatoria, validación por batches y test",
+    size=(900, 500), left_margin=5Plots.mm)
+
+bar!(grafico_validacion, posiciones_val, tabla_validacion.cv_por_batches;
+    bar_width=0.27, label="CV por batches (correcta)")
+
+bar!(grafico_validacion, posiciones_val .+ 0.27, tabla_validacion.test;
+    bar_width=0.27, label="Test (batch 10)")
+
+savefig(grafico_validacion, "figuras/validacion_aleatoria_vs_batches.png")
+display(grafico_validacion)
