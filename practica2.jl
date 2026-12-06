@@ -40,7 +40,12 @@ import Optimisers
 Pkg.add(["MultivariateStats", "MLJMultivariateStatsInterface", "NearestNeighborModels"])
 Random.seed!(104)
 
-include("firmas.jl")
+# SVM de LIBSVM (es lo unico que usabamos de firmas.jl)
+Pkg.add(["LIBSVM", "MLJLIBSVMInterface"])
+using LIBSVM, MLJLIBSVMInterface
+using StatsBase
+SVMClassifier = MLJ.@load SVC pkg=LIBSVM verbosity=0
+
 
 # 1. PREPARACIÓN DE DATOS
 ## 1.1 Cargar el conjunto de datos
@@ -772,10 +777,11 @@ function evaluate_pipeline(
 
         MLJ.fit!(mach, verbosity=0)
 
-        predictions = predict_mode(
-            mach,
-            X_valid_fold
-        )
+        if MLJ.prediction_type(mach.model) == :probabilistic
+            predictions = MLJ.predict_mode(mach, X_valid_fold)
+        else
+            predictions = MLJ.predict(mach, X_valid_fold)
+        end
 
         metrics = classification_metrics(
             y_valid_fold,
@@ -1353,7 +1359,6 @@ println()
 
 # SVM
 
-# SVMClassifier ya está definido en firmas.jl
 valores_C = [0.1, 0.5, 1.0]
 
 resultados_svm = vcat([
@@ -1802,7 +1807,9 @@ println()
 # 4.4 MODELOS COMPUESTOS (evaluacion en test)
 # ==============================================================================
 
-Pkg.add(["XGBoost", "MLJXGBoostInterface", "LightGBM", "CatBoost"])
+Pkg.add(["XGBoost", "MLJXGBoostInterface", "LightGBM", "CatBoost", "CondaPkg"])
+using CondaPkg
+CondaPkg.add("pandas"; version="<3")
 using StatsBase
 
 RandomForestClassifier = MLJ.@load RandomForestClassifier pkg=DecisionTree verbosity=0
@@ -1812,54 +1819,54 @@ CatBoostClassifier     = MLJ.@load CatBoostClassifier pkg=CatBoost verbosity=0
 ProbabilisticSVC       = MLJ.@load ProbabilisticSVC pkg=LIBSVM verbosity=0
 
 
-# Hard Voting: el entrenamiento se divide en 3 particiones (semilla 104),
-# se entrena un SVM en cada una y se vota por mayoria
-function evaluate_hard_voting(
-    classifier,
-    train_df,
-    test_df,
-    feature_cols;
-    n_particiones::Int=3,
-    semilla::Int=104,
-    model_name::String="Hard Voting"
-)
-    X_train, y_train = prepare_xy(train_df, feature_cols)
-    X_test,  y_test  = prepare_xy(test_df, feature_cols)
-    levels!(y_test, levels(y_train))
+# Hard Voting como nodo de MLJ: el entrenamiento se divide en n particiones
+# estratificadas por gas (semilla 104), se entrena una copia del modelo base en
+# cada una y la prediccion es el voto mayoritario (si todos los votos son
+# distintos, gana el del primer modelo). El modelo base debe ser determinista (SVM).
+mutable struct HardVotingNode <: MLJModelInterface.Deterministic
+    modelo_base
+    n_particiones::Int
+    semilla::Int
+end
 
-      
-    minmax_mach = MLJ.machine(MinMaxNode(), X_train)
-    MLJ.fit!(minmax_mach, verbosity=0)
-    X_train_norm = MLJ.transform(minmax_mach, X_train)
-    X_test_norm  = MLJ.transform(minmax_mach, X_test)
+HardVotingNode(; modelo_base=SVMClassifier(cost=0.5), n_particiones=3, semilla=104) =
+    HardVotingNode(modelo_base, n_particiones, semilla)
 
-    # 3 particiones del entrenamiento
-    fracciones = fill(1 / n_particiones, n_particiones - 1)
-    particiones = MLJ.partition(1:nrow(train_df), fracciones...;
-        shuffle=true, rng=semilla, stratify=y_train)
+MLJModelInterface.input_scitype(::Type{<:HardVotingNode}) =
+    MLJModelInterface.Table(MLJModelInterface.Continuous)
 
-    # un SVM por particion; cada uno predice el test
-    votos = hcat([
-        begin
-            mach = MLJ.machine(deepcopy(classifier), X_train_norm[idx, :], y_train[idx])
-            MLJ.fit!(mach, verbosity=0)
-            string.(MLJ.predict(mach, X_test_norm))
-        end
-        for idx in particiones
-    ]...)
+MLJModelInterface.target_scitype(::Type{<:HardVotingNode}) =
+    AbstractVector{<:MLJModelInterface.Finite}
 
-    # votacion por mayoria (si los 3 votos son distintos, gana el primero)
-    y_pred = [StatsBase.mode(fila) for fila in eachrow(votos)]
+function MLJModelInterface.fit(modelo::HardVotingNode, verbosity::Int, X, y)
 
-    metrics = classification_metrics(y_test, y_pred)
+    # particiones estratificadas por gas
+    fracciones = fill(1 / modelo.n_particiones, modelo.n_particiones - 1)
+    particiones = MLJ.partition(1:length(y), fracciones...;
+        shuffle=true, rng=modelo.semilla, stratify=y)
 
-    return DataFrame(
-        model = [model_name],
-        fold = [1],
-        validation_batch = [first(unique(test_df.batch))],
-        accuracy = [metrics.accuracy],
-        macro_f1 = [metrics.macro_f1]
-    )
+    # una copia del modelo base entrenada con cada particion
+    maquinas = []
+    for indices in particiones
+        mach = MLJ.machine(deepcopy(modelo.modelo_base), MLJ.selectrows(X, indices), y[indices])
+        MLJ.fit!(mach, verbosity=0)
+        push!(maquinas, mach)
+    end
+
+    return (maquinas, levels(y)), nothing, NamedTuple()
+end
+
+function MLJModelInterface.predict(modelo::HardVotingNode, fitresult, Xnew)
+
+    maquinas, clases = fitresult
+
+    # una columna de votos por cada modelo
+    votos = hcat([string.(MLJ.predict(mach, Xnew)) for mach in maquinas]...)
+
+    # voto mayoritario de cada instancia
+    ganadores = [StatsBase.mode(fila) for fila in eachrow(votos)]
+
+    return categorical(ganadores, levels=clases)
 end
 
 
@@ -1894,29 +1901,41 @@ resultados_compuestos = vcat([
 
 
 
-#=
-# CatBoost se entrena sin Min-Max: los arboles no dependen de la escala
-# y asi se evitan problemas de PythonCall dentro de la pipeline
+
+# CatBoost: se entrena sin Min-Max (los arboles no dependen de la escala).
+# Sus predicciones llegan como una lista de Python y las pasamos a texto
 println("Evaluando en test: CatBoost (por defecto)")
-resultados_catboost = evaluate_pipeline(
-    CatBoostClassifier(),
-    fold_final,
-    feature_cols;
-    model_name="CatBoost (por defecto)"
+
+X_train_cb, y_train_cb = prepare_xy(train_data, feature_cols)
+X_test_cb, y_test_cb = prepare_xy(test_data, feature_cols)
+
+catboost_mach = MLJ.machine(CatBoostClassifier(), X_train_cb, y_train_cb)
+MLJ.fit!(catboost_mach, verbosity=0)
+
+predicciones_cb = [string(p) for p in MLJ.predict_mode(catboost_mach, X_test_cb)]
+metricas_cb = classification_metrics(y_test_cb, predicciones_cb)
+
+resultados_catboost = DataFrame(
+    model = ["CatBoost (por defecto)"],
+    fold = [1],
+    validation_batch = [first(unique(test_data.batch))],
+    accuracy = [metricas_cb.accuracy],
+    macro_f1 = [metricas_cb.macro_f1]
 )
+
 resultados_compuestos = vcat(resultados_compuestos, resultados_catboost)
 
 
-=#
 println("Evaluando en test: Hard Voting")
-resultados_voting = evaluate_hard_voting(
-    SVMClassifier(cost=0.5),
-    train_data,
-    test_data,
+
+hard_voting = HardVotingNode(modelo_base=SVMClassifier(cost=0.5), n_particiones=3, semilla=104)
+
+resultados_voting = evaluate_pipeline(
+    MinMaxNode() |> hard_voting,
+    fold_final,
     feature_cols;
     model_name="Hard Voting 3 x SVM C=0.5"
 )
-
 resultados_compuestos = vcat(resultados_compuestos, resultados_voting)
 
 
@@ -1941,6 +1960,7 @@ using Plots
 import ManifoldLearning
 
 # carpeta donde se guardan las figuras
+cd(@__DIR__)
 mkpath("figuras")
 
 
@@ -1989,9 +2009,8 @@ function dibujar_proyeccion(nombre, train_2d, test_2d, y_train, y_test)
 end
 
 
-# t-SNE y LLE (en ManifoldLearning) no pueden proyectar datos nuevos (Isomap si). ARREGLO ISOMAP
-# Para cada punto de test buscamos sus k vecinos mas cercanos de entrenamiento
-# y lo colocamos en la media de sus posiciones en 2D
+# t-SNE y LLE 
+
 function proyectar_test_por_vecinos(X_train, train_2d, X_test; k=10)
 
     n_train = size(X_train, 1)
@@ -2065,10 +2084,8 @@ tsne_test = proyectar_test_por_vecinos(X_train_matriz, tsne_train, X_test_matriz
 dibujar_proyeccion("t-SNE", tsne_train, tsne_test, y_train_vis, y_test_vis)
 
 
-## 5.7 Datos para Isomap y LLE sin filas repetidas
+# Datos para Isomap y LLE sin filas repetidas
 
-# Isomap y LLE fallan con puntos repetidos (distancia 0 entre ellos),
-# asi que quitamos las filas duplicadas de la muestra de entrenamiento
 filas_unicas = unique(i -> round.(X_train_matriz[i, :], digits=6), 1:size(X_train_matriz, 1))
 
 X_manifold = X_train_matriz[filas_unicas, :]
@@ -2079,7 +2096,7 @@ println("Instancias de entrenamiento sin duplicados: ", length(filas_unicas))
 
 ## 5.8 Isomap
 
-# ARREGLO ISOMAP
+
 # ManifoldLearning v0.9.0 tiene un fallo en fit(Isomap) cuando el grafo de
 # k vecinos tiene mas de una componente conexa: se queda con la componente
 # mayor (renumerando sus vertices como 1..n), pero calcula las distancias
@@ -2140,13 +2157,6 @@ println("Puntos proyectados por LLE: ", length(puntos_lle))
 lle_test = proyectar_test_por_vecinos(X_manifold[puntos_lle, :], lle_train, X_test_matriz)
 
 dibujar_proyeccion("LLE", lle_train, lle_test, y_manifold[puntos_lle], y_test_vis)
-
-
-
-
-
-
-
 
 # ==============================================================================
 # 6. SIGNIFICACION DE LAS VARIABLES (Random Forest y XGBoost)
@@ -2582,3 +2592,151 @@ println("top-10 comun entre batches consecutivos (RF / XGBoost): ",
 println("top-10 comun entre los batches mas alejados (RF / XGBoost): ",
     round(top10_distancia_rf[end], digits=3), " / ", round(top10_distancia_xgb[end], digits=3))
 println("rho importancia-deriva: ", round(rho_importancia_deriva, digits=3))
+
+
+# ==============================================================================
+# 7. COMPARACION ESTADISTICA DE LOS MODELOS (validacion cruzada)
+# ==============================================================================
+#
+# Para cada familia de modelos (KNN, SVM, MLP y ensembles) se comparan todas
+# sus configuraciones con la macro-F1 de los 5 folds:
+#   1. Test de Friedman: en cada fold se ordenan las configuraciones
+#      (rango 1 = la mejor) y se comprueba si los rangos medios son distintos
+#      de lo que se esperaria por azar.
+#   2. Test de Nemenyi: dos configuraciones son distintas si sus rangos medios
+#      se diferencian mas que la distancia critica (CD).
+# No se usa Wilcoxon por parejas: con solo 5 folds su p-valor minimo es
+# 0.0625, asi que nunca podria salir significativo al 5 %.
+
+Pkg.add("Distributions")
+import Distributions
+
+
+## 7.1 Funciones auxiliares
+
+# agrupamos los tres tipos de ensemble en una sola familia
+function familia_modelo(nombre)
+    tipo = tipo_modelo(nombre)
+    if tipo == "Bagging" || tipo == "AdaBoost" || tipo == "EvoTree"
+        return "Ensembles"
+    end
+    return tipo
+end
+
+# valores criticos q (alfa = 0.05) del test de Nemenyi para k = 2..10 modelos
+q_nemenyi = Dict(2 => 1.960, 3 => 2.343, 4 => 2.569, 5 => 2.728, 6 => 2.850,
+                 7 => 2.949, 8 => 3.031, 9 => 3.102, 10 => 3.164)
+
+function test_friedman(resultados)
+
+    modelos = unique(resultados.model)
+    lista_folds = sort(unique(resultados.fold))
+    n = length(lista_folds)
+    k = length(modelos)
+
+    # matriz de macro-F1: una fila por fold y una columna por configuracion
+    puntuaciones = zeros(n, k)
+    for j in 1:k
+        for i in 1:n
+            fila = (resultados.model .== modelos[j]) .& (resultados.fold .== lista_folds[i])
+            puntuaciones[i, j] = resultados.macro_f1[fila][1]
+        end
+    end
+
+    # rangos dentro de cada fold (1 = mejor macro-F1; los empates reciben el rango medio)
+    rangos = zeros(n, k)
+    for i in 1:n
+        rangos[i, :] = tiedrank(-puntuaciones[i, :])
+    end
+    rango_medio = vec(mean(rangos, dims=1))
+
+    # estadistico de Friedman y su p-valor (chi-cuadrado con k-1 grados de libertad)
+    chi2 = 12 * n / (k * (k + 1)) * sum(rango_medio .^ 2) - 3 * n * (k + 1)
+    p_valor = Distributions.ccdf(Distributions.Chisq(k - 1), chi2)
+
+    # distancia critica de Nemenyi
+    distancia_critica = q_nemenyi[k] * sqrt(k * (k + 1) / (6 * n))
+
+    tabla = DataFrame(
+        model = modelos,
+        macro_f1_media = vec(mean(puntuaciones, dims=1)),
+        macro_f1_desviacion = vec(std(puntuaciones, dims=1)),
+        rango_medio = rango_medio
+    )
+    sort!(tabla, :rango_medio)
+
+    # configuraciones que no se pueden distinguir de la mejor
+    tabla.igual_a_la_mejor = (tabla.rango_medio .- tabla.rango_medio[1]) .<= distancia_critica
+
+    return (tabla=tabla, chi2=chi2, p_valor=p_valor,
+            distancia_critica=distancia_critica, n=n, k=k)
+end
+
+# barras con la macro-F1 media y su desviacion, ordenadas por rango medio
+# (en azul, las configuraciones que no se distinguen de la mejor)
+function grafico_comparacion(familia, resultado)
+
+    tabla = resultado.tabla
+
+    colores = [tabla.igual_a_la_mejor[i] ? :steelblue : :lightgray for i in 1:nrow(tabla)]
+    etiquetas = [tabla.model[i] * " (R = " * string(round(tabla.rango_medio[i], digits=1)) * ")"
+                 for i in 1:nrow(tabla)]
+
+    titulo = familia * ": Friedman p = " * string(round(resultado.p_valor, digits=3)) *
+             ", CD Nemenyi = " * string(round(resultado.distancia_critica, digits=2))
+
+    return bar(1:nrow(tabla), tabla.macro_f1_media;
+        yerror=tabla.macro_f1_desviacion, color=colores, legend=false,
+        xticks=(1:nrow(tabla), etiquetas), xrotation=30, xtickfontsize=7,
+        ylims=(0, 1), ylabel="macro-F1 (media ± desv.)",
+        title=titulo, titlefontsize=10,
+        size=(1100, 550), bottom_margin=25Plots.mm, left_margin=5Plots.mm)
+end
+
+
+## 7.2 Comparacion de cada familia de modelos
+
+resultados_cv_todos = vcat(resultados_knn, resultados_svm, resultados_mlp,
+                           resultados_tecnicas, resultados_ensemble)
+resultados_cv_todos.familia = familia_modelo.(resultados_cv_todos.model)
+
+for familia in ["KNN", "SVM", "MLP", "Ensembles"]
+
+    resultado = test_friedman(resultados_cv_todos[resultados_cv_todos.familia .== familia, :])
+
+    println("\n========== COMPARACION ESTADISTICA: ", familia, " ==========")
+    println("Configuraciones: ", resultado.k, " | folds: ", resultado.n)
+    println("Friedman: chi2 = ", round(resultado.chi2, digits=3),
+            " | p-valor = ", round(resultado.p_valor, digits=4))
+    if resultado.p_valor < 0.05
+        println("Hay diferencias significativas entre las configuraciones (alfa = 0.05)")
+    else
+        println("No hay diferencias significativas entre las configuraciones (alfa = 0.05)")
+    end
+    println("Distancia critica de Nemenyi: ", round(resultado.distancia_critica, digits=3))
+    show(stdout, resultado.tabla; allrows=true, allcols=true, truncate=0)
+    println()
+
+    grafico = grafico_comparacion(familia, resultado)
+    savefig(grafico, "figuras/comparacion_" * familia * ".png")
+    display(grafico)
+end
+
+
+## 7.3 Validacion cruzada frente a test (mejor modelo de cada tipo)
+
+posiciones = collect(1:nrow(comparacion))
+
+grafico_cv_test = bar(posiciones .- 0.2, comparacion.macro_f1_cv;
+    bar_width=0.4, label="Validación cruzada (media de 5 folds)",
+    xticks=(posiciones, comparacion.model), xrotation=20, xtickfontsize=8,
+    ylims=(0, 1), ylabel="macro-F1",
+    title="Macro-F1 en validación cruzada y en test (batch 10)",
+    size=(1100, 550), bottom_margin=15Plots.mm, left_margin=5Plots.mm)
+
+bar!(grafico_cv_test, posiciones .+ 0.2, comparacion.macro_f1_test;
+    bar_width=0.4, label="Test")
+
+savefig(grafico_cv_test, "figuras/cv_frente_a_test.png")
+display(grafico_cv_test)
+
