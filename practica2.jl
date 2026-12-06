@@ -2332,13 +2332,7 @@ function grafico_top_importancia(importancias, titulo, color; k=20)
         color=color, legend=false, title=titulo, ylabel="importancia normalizada")
 end
 
-function barras_agrupadas(a, b, etiquetas, titulo)
-    x = 1:length(a)
-    p = bar(x .- 0.2, a; bar_width=0.4, label="Random Forest", title=titulo,
-        xticks=(x, etiquetas), xrotation=45, ylabel="importancia acumulada")
-    bar!(p, x .+ 0.2, b; bar_width=0.4, label="XGBoost")
-    return p
-end
+
 
 grafico_importancia_global = plot(
     grafico_top_importancia(importancia_rf, "Random Forest (reduccion de impureza): top 20",
@@ -2349,17 +2343,6 @@ grafico_importancia_global = plot(
 
 savefig(grafico_importancia_global, "figuras/importancia_top20.png")
 display(grafico_importancia_global)
-
-grafico_sensor_tipo = plot(
-    barras_agrupadas(tabla_sensores.importancia_rf, tabla_sensores.importancia_xgb,
-        etiquetas_sensores, "Importancia por sensor"),
-    barras_agrupadas(tabla_tipos.importancia_rf, tabla_tipos.importancia_xgb,
-        tipos_caracteristica, "Importancia por tipo de caracteristica"),
-    layout=(1, 2), size=(1400, 450), left_margin=5Plots.mm, bottom_margin=10Plots.mm)
-
-savefig(grafico_sensor_tipo, "figuras/importancia_sensor_tipo.png")
-display(grafico_sensor_tipo)
-
 
 ## 6.7 Estabilidad de la importancia entre batches
 
@@ -2472,23 +2455,6 @@ grafico_estabilidad = plot(
 savefig(grafico_estabilidad, "figuras/estabilidad_importancia_batches.png")
 display(grafico_estabilidad)
 
-# importancia acumulada por sensor en cada batch (matriz 16 x numero de batches)
-sensores_por_batch(M) = hcat([importancia_por_sensor(M[:, b]) for b in axes(M, 2)]...)
-
-function heatmap_sensores(M, batches, titulo)
-    return heatmap(1:length(batches), 1:16, sensores_por_batch(M); c=:viridis, yflip=true,
-        xticks=(1:length(batches), string.(batches)), yticks=(1:16, etiquetas_sensores),
-        xlabel="batch", title=titulo)
-end
-
-grafico_sensores_batches = plot(
-    heatmap_sensores(importancia_batches_rf, batches_importancia, "RF: importancia por sensor y batch"),
-    heatmap_sensores(importancia_batches_xgb, batches_importancia, "XGBoost: importancia por sensor y batch"),
-    layout=(1, 2), size=(1300, 550), left_margin=5Plots.mm, bottom_margin=5Plots.mm)
-
-savefig(grafico_sensores_batches, "figuras/importancia_sensor_batch.png")
-display(grafico_sensores_batches)
-
 
 ## 6.9 Relacion entre importancia y deriva
 
@@ -2524,49 +2490,6 @@ vline!(grafico_importancia_deriva, [importancia_media[orden_importancia[20]]]; l
 
 savefig(grafico_importancia_deriva, "figuras/importancia_vs_deriva.png")
 display(grafico_importancia_deriva)
-
-
-# evolucion por batch de una variable
-function medianas_ajustadas_por_batch(df, col, batches)
-    gases = sort(unique(df.gas))
-    M = fill(NaN, length(batches), length(gases))
-
-    for (jg, g) in enumerate(gases)
-        filas = df.gas .== g
-        x = Float64.(df[filas, col])
-        lc = log.(df.concentration_ppmv[filas])
-        coeficientes = hcat(ones(length(x)), lc) \ x
-        x_ajustado = x .- coeficientes[2] .* (lc .- mean(lc))
-        batches_gas = df.batch[filas]
-
-        for (ib, b) in enumerate(batches)
-            if any(==(b), batches_gas)
-                M[ib, jg] = median(x_ajustado[batches_gas .== b])
-            end
-        end
-    end
-
-    return M, gases
-end
-
-function grafico_evolucion_variable(j, subtitulo)
-    M, gases = medianas_ajustadas_por_batch(train_data, feature_cols[j], batches_importancia)
-    return plot(batches_importancia, M; label=permutedims(gases), marker=:circle,
-        xticks=batches_importancia, xlabel="batch", ylabel="mediana ajustada",
-        title=nombres_variables[j] * " (" * subtitulo * ", deriva = " *
-              string(round(deriva_variables[j], digits=2)) * ")",
-        titlefontsize=10, legend=:outertopright)
-end
-
-grafico_evolucion = plot(
-    grafico_evolucion_variable(reverse(top20_por_deriva)[1], "top-20 con mas deriva"),
-    grafico_evolucion_variable(top20_por_deriva[1], "top-20 con menos deriva"),
-    layout=(1, 2), size=(1500, 480), left_margin=6Plots.mm, bottom_margin=6Plots.mm)
-
-savefig(grafico_evolucion, "figuras/evolucion_variables_batches.png")
-display(grafico_evolucion)
-
-
 ## 6.10 Resumen para la memoria
 
 println("\n========== RESUMEN SIGNIFICACION DE VARIABLES ==========")
