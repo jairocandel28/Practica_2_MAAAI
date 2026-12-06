@@ -137,6 +137,16 @@ for batch in sort(unique(data.batch))
     println("Batch ", batch, ": ", count(==(batch), data.batch))
 end
 
+# para la tabla de gases por batch, punto de memoria 8.1
+println("\nInstancias por gas y batch:")
+gases_ordenados = sort(unique(data.gas))
+tabla_gas_batch = DataFrame(gas = gases_ordenados)
+for b in sort(unique(data.batch))
+    tabla_gas_batch[!, "batch_$b"] = [count((data.gas .== g) .& (data.batch .== b)) for g in gases_ordenados]
+end
+show(stdout, tabla_gas_batch; allrows=true, allcols=true, truncate=0)
+println()
+
 
 ## 1.2 Análisis de valores faltantes
 
@@ -719,7 +729,8 @@ end
 
 # Calcula accuracy y macro-F1
 function classification_metrics(y_true, y_pred)
-    classes = levels(y_true)
+    #classes = levels(y_true)
+    classes = unique(string.(y_true))
 
     accuracy_value = mean(y_pred .== y_true)
 
@@ -2659,6 +2670,23 @@ bar!(grafico_cv_test, posiciones .+ 0.2, comparacion.macro_f1_test;
 
 savefig(grafico_cv_test, "figuras/cv_frente_a_test.png")
 display(grafico_cv_test)
+
+
+# valor fold, para punto de memoria 8.3
+# macro-F1 de cada batch de validacion y del test (mejor configuracion de cada tipo)
+tabla_por_batch = DataFrame(model = mejores_cv.model)
+for b in sort(unique(resultados_cv_todos.validation_batch))
+    tabla_por_batch[!, "batch_$b"] = [
+        resultados_cv_todos.macro_f1[(resultados_cv_todos.model .== m) .&
+                                     (resultados_cv_todos.validation_batch .== b)][1]
+        for m in mejores_cv.model]
+end
+tabla_por_batch[!, "test"] = [resultados_test.macro_f1[resultados_test.model .== m][1]
+                              for m in mejores_cv.model]
+
+println("\n========== MACRO-F1 POR BATCH DE VALIDACION Y TEST ==========")
+show(stdout, tabla_por_batch; allrows=true, allcols=true, truncate=0)
+println()
 
 
 # ==============================================================================
