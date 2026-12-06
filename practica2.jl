@@ -140,6 +140,7 @@ end
 
 ## 1.2 Análisis de valores faltantes
 
+
 missing_by_feature = [
     count(isnan, data[!, col]) for col in feature_cols]
 
@@ -2523,7 +2524,7 @@ println("rho importancia-deriva: ", round(rho_importancia_deriva, digits=3))
 #   1. Test de Friedman: en cada fold se ordenan las configuraciones
 #      (rango 1 = la mejor) y se comprueba si los rangos medios son distintos
 #      de lo que se esperaria por azar.
-#   2. Test de Nemenyi: dos configuraciones son distintas si sus rangos medios
+#   2. Test de Nemenyi: dos configuraciones son distintas si sus rangos medios  
 #      se diferencian mas que la distancia critica (CD).
 # No se usa Wilcoxon por parejas: con solo 5 folds su p-valor minimo es
 # 0.0625, asi que nunca podria salir significativo al 5 %.
