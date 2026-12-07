@@ -1903,11 +1903,16 @@ modelos_compuestos = [
 resultados_compuestos = vcat([
     begin
         println("Evaluando en test: $nombre")
-        evaluate_pipeline(MinMaxNode() |> modelo, fold_final, feature_cols; model_name=nombre)
+        if nombre == "LightGBM (por defecto)"
+            redirect_stdout(devnull) do
+                evaluate_pipeline(MinMaxNode() |> modelo, fold_final, feature_cols; model_name=nombre)
+            end
+        else
+            evaluate_pipeline(MinMaxNode() |> modelo, fold_final, feature_cols; model_name=nombre)
+        end
     end
     for (nombre, modelo) in modelos_compuestos
 ]...)
-
 
 
 
