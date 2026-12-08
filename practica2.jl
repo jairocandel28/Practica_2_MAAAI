@@ -2,10 +2,10 @@
 # ==============================================================================
 # 0. PAQUETES
 # ==============================================================================
-# Se instalan solo los paquetes que falten, para no recalcular las
-# dependencias en cada ejecucion
+
 
 using Pkg
+Pkg.activate(@__DIR__)
 
 paquetes_necesarios = [
     "DataFrames", "StatsBase", "CategoricalArrays", "Tables", "HypothesisTests",
@@ -282,7 +282,7 @@ using StatsBase
 using MLJLinearModels
 
 # 2.1 Filtro ANOVA
-mutable struct ANOVAFilter <: MLJModelInterface.Deterministic
+mutable struct ANOVAFilter <: MLJModelInterface.Unsupervised
     k::Int
 end
 
@@ -354,7 +354,7 @@ output_scitype(::Type{<:ANOVAFilter}) = Table(Continuous)
 
 # 2.2 FILTRO PEARSON
 
-mutable struct PearsonFilter <: MLJModelInterface.Deterministic
+mutable struct PearsonFilter <: MLJModelInterface.Unsupervised
     k::Int
 end
 
@@ -418,7 +418,7 @@ MLJModelInterface.output_scitype(::Type{<:PearsonFilter}) =
 # 2.3 FILTRO SPEARMAN
 
 
-mutable struct SpearmanFilter <: MLJModelInterface.Deterministic
+mutable struct SpearmanFilter <: MLJModelInterface.Unsupervised
     k::Int
 end
 
@@ -478,7 +478,7 @@ MLJModelInterface.output_scitype(::Type{<:SpearmanFilter}) =
 
 # 2.4 FILTRO KENDALL TAU
 
-mutable struct KendallFilter <: MLJModelInterface.Deterministic
+mutable struct KendallFilter <: MLJModelInterface.Unsupervised
     k::Int
 end
 
@@ -539,7 +539,7 @@ MLJModelInterface.output_scitype(::Type{<:KendallFilter}) =
 
 # 2.5 FILTRO MUTUAL INFORMATION
 
-mutable struct MutualInformationFilter <: MLJModelInterface.Deterministic
+mutable struct MutualInformationFilter <: MLJModelInterface.Unsupervised
     k::Int
     n_bins::Int
 end
@@ -629,7 +629,7 @@ MLJModelInterface.output_scitype(
 
 # 2.6 FILTRO RFE CON LOGISTIC REGRESSION
 
-mutable struct RFEFilter <: MLJModelInterface.Deterministic
+mutable struct RFEFilter <: MLJModelInterface.Unsupervised
     k::Int
     step::Float64
 end
@@ -713,6 +713,14 @@ MLJModelInterface.target_scitype(::Type{<:RFEFilter}) =
 MLJModelInterface.output_scitype(::Type{<:RFEFilter}) =
     MLJModelInterface.Table(MLJModelInterface.Continuous)
 
+# Los filtros son transformadores (Unsupervised) que necesitan la etiqueta al
+# entrenar. target_in_fit hace que, dentro de una pipeline, MLJ les pase y
+const FILTROS = Union{ANOVAFilter, PearsonFilter, SpearmanFilter, KendallFilter,
+                      MutualInformationFilter, RFEFilter}
+
+MLJModelInterface.target_in_fit(::Type{<:FILTROS}) = true
+MLJModelInterface.fit_data_scitype(::Type{<:FILTROS}) =
+    Tuple{MLJModelInterface.Table(MLJModelInterface.Continuous), AbstractVector{<:MLJModelInterface.Finite}}
 
 
 end
@@ -816,517 +824,34 @@ function evaluate_pipeline(
 end
 
 
-function evaluate_filtered_pipeline(
-    classifier,
-    filter_model,
-    folds,
-    feature_cols;
-    model_name::String="modelo"
-)
-    results = DataFrame(
-        model = String[],
-        fold = Int[],
-        validation_batch = Int[],
-        accuracy = Float64[],
-        macro_f1 = Float64[]
-    )
-
-    for (fold_number, fold) in enumerate(folds)
-
-        # Preparar entrenamiento y validación
-        X_train_fold, y_train_fold =
-            prepare_xy(fold.train, feature_cols)
-
-        X_valid_fold, y_valid_fold =
-            prepare_xy(fold.validation, feature_cols)
-
-        levels!(y_valid_fold, levels(y_train_fold))
-
-        # 1. Ajustar Min-Max únicamente con entrenamiento
-        minmax_mach = MLJ.machine(
-            MinMaxNode(),
-            X_train_fold
-        )
-
-        MLJ.fit!(minmax_mach, verbosity=0)
-
-        X_train_normalized = MLJ.transform(
-            minmax_mach,
-            X_train_fold
-        )
-
-        X_valid_normalized = MLJ.transform(
-            minmax_mach,
-            X_valid_fold
-        )
-
-        # 2. Ajustar el filtro usando solo el entrenamiento
-        filter_mach = MLJ.machine(
-            deepcopy(filter_model),
-            X_train_normalized,
-            y_train_fold
-        )
-
-        MLJ.fit!(filter_mach, verbosity=0)
-
-        X_train_filtered = MLJ.transform(
-            filter_mach,
-            X_train_normalized
-        )
-
-        X_valid_filtered = MLJ.transform(
-            filter_mach,
-            X_valid_normalized
-        )
-
-        # 3. Entrenar el clasificador
-        classifier_mach = MLJ.machine(
-            deepcopy(classifier),
-            X_train_filtered,
-            y_train_fold
-        )
-
-        MLJ.fit!(classifier_mach, verbosity=0)
-
-        predictions = classifier isa MLJLIBSVMInterface.SVC ?
-            MLJ.predict(classifier_mach, X_valid_filtered) :
-            MLJ.predict_mode(classifier_mach, X_valid_filtered)
-
-
-        metrics = classification_metrics(
-            y_valid_fold,
-            predictions
-        )
-
-        push!(
-            results,
-            (
-                model_name,
-                fold_number,
-                first(unique(fold.validation.batch)),
-                metrics.accuracy,
-                metrics.macro_f1
-            )
-        )
-    end
-
-    return results
-end
-
-
+# Proyecciones de MultivariateStats
 PCA = MLJ.@load PCA pkg=MultivariateStats verbosity=0
-
-function evaluate_pca_pipeline(
-    classifier,
-    filter_model,
-    folds,
-    feature_cols;
-    maxoutdim::Int=32,
-    variance_ratio::Float64=0.95,
-    model_name::String="modelo con PCA"
-)
-    results = DataFrame(
-        model=String[],
-        fold=Int[],
-        validation_batch=Int[],
-        accuracy=Float64[],
-        macro_f1=Float64[],
-        pca_components=Int[]
-    )
-
-    for (fold_number, fold) in enumerate(folds)
-
-        # Preparar entrenamiento y validación
-        X_train_fold, y_train_fold =
-            prepare_xy(fold.train, feature_cols)
-
-        X_valid_fold, y_valid_fold =
-            prepare_xy(fold.validation, feature_cols)
-
-        levels!(y_valid_fold, levels(y_train_fold))
-
-        # 1. Normalización Min-Max, ajustada solo con entrenamiento
-        minmax_mach = MLJ.machine(
-            MinMaxNode(),
-            X_train_fold
-        )
-
-        MLJ.fit!(minmax_mach, verbosity=0)
-
-        X_train_processed = MLJ.transform(
-            minmax_mach,
-            X_train_fold
-        )
-
-        X_valid_processed = MLJ.transform(
-            minmax_mach,
-            X_valid_fold
-        )
-
-        # 2. Filtrado opcional, ajustado solo con entrenamiento
-        if filter_model !== nothing
-            filter_mach = MLJ.machine(
-                deepcopy(filter_model),
-                X_train_processed,
-                y_train_fold
-            )
-
-            MLJ.fit!(filter_mach, verbosity=0)
-
-            X_train_processed = MLJ.transform(
-                filter_mach,
-                X_train_processed
-            )
-
-            X_valid_processed = MLJ.transform(
-                filter_mach,
-                X_valid_processed
-            )
-        end
-
-        # 3. PCA, ajustado solo con entrenamiento
-        pca_model = PCA(
-            maxoutdim=maxoutdim,
-            variance_ratio=variance_ratio
-        )
-
-        pca_mach = MLJ.machine(
-            pca_model,
-            X_train_processed
-        )
-
-        MLJ.fit!(pca_mach, verbosity=0)
-
-        X_train_pca = MLJ.transform(
-            pca_mach,
-            X_train_processed
-        )
-
-        X_valid_pca = MLJ.transform(
-            pca_mach,
-            X_valid_processed
-        )
-
-        # Número real de componentes retenidos
-        num_components = size(
-            MLJBase.matrix(X_train_pca),
-            2
-        )
-
-        # 4. Entrenamiento del clasificador
-        classifier_mach = MLJ.machine(
-            deepcopy(classifier),
-            X_train_pca,
-            y_train_fold
-        )
-
-        MLJ.fit!(classifier_mach, verbosity=0)
-
-        predictions = classifier isa MLJLIBSVMInterface.SVC ?
-            MLJ.predict(classifier_mach, X_valid_pca) :
-            MLJ.predict_mode(classifier_mach, X_valid_pca)
-
-        metrics = classification_metrics(
-            y_valid_fold,
-            predictions
-        )
-
-        push!(
-            results,
-            (
-                model_name,
-                fold_number,
-                first(unique(fold.validation.batch)),
-                metrics.accuracy,
-                metrics.macro_f1,
-                num_components
-            )
-        )
-    end
-
-    return results
-end
-
-
 LDA = MLJ.@load LDA pkg=MultivariateStats verbosity=0
-
-function evaluate_lda_pipeline(
-    classifier,
-    filter_model,
-    folds,
-    feature_cols;
-    outdim::Int=0,
-    model_name::String="modelo con LDA"
-)
-    results = DataFrame(
-        model=String[],
-        fold=Int[],
-        validation_batch=Int[],
-        accuracy=Float64[],
-        macro_f1=Float64[],
-        lda_components=Int[]
-    )
-
-    for (fold_number, fold) in enumerate(folds)
-
-        # Preparar entrenamiento y validación
-        X_train_fold, y_train_fold =
-            prepare_xy(fold.train, feature_cols)
-
-        X_valid_fold, y_valid_fold =
-            prepare_xy(fold.validation, feature_cols)
-
-        levels!(y_valid_fold, levels(y_train_fold))
-
-        # 1. Ajustar Min-Max únicamente con entrenamiento
-        minmax_mach = MLJ.machine(
-            MinMaxNode(),
-            X_train_fold
-        )
-
-        MLJ.fit!(minmax_mach, verbosity=0)
-
-        X_train_processed = MLJ.transform(
-            minmax_mach,
-            X_train_fold
-        )
-
-        X_valid_processed = MLJ.transform(
-            minmax_mach,
-            X_valid_fold
-        )
-
-        # 2. Aplicar el filtro, si existe
-        if filter_model !== nothing
-            filter_mach = MLJ.machine(
-                deepcopy(filter_model),
-                X_train_processed,
-                y_train_fold
-            )
-
-            MLJ.fit!(filter_mach, verbosity=0)
-
-            X_train_processed = MLJ.transform(
-                filter_mach,
-                X_train_processed
-            )
-
-            X_valid_processed = MLJ.transform(
-                filter_mach,
-                X_valid_processed
-            )
-        end
-
-        # 3. Ajustar LDA solo con entrenamiento
-        lda_model = LDA(
-            outdim=outdim,
-            regcoef=1e-6
-        )
-
-        lda_mach = MLJ.machine(
-            lda_model,
-            X_train_processed,
-            y_train_fold
-        )
-
-        MLJ.fit!(lda_mach, verbosity=0)
-
-        X_train_lda = MLJ.transform(
-            lda_mach,
-            X_train_processed
-        )
-
-        X_valid_lda = MLJ.transform(
-            lda_mach,
-            X_valid_processed
-        )
-
-        # Número real de componentes generados por LDA
-        num_components = size(
-            MLJBase.matrix(X_train_lda),
-            2
-        )
-
-        # 4. Entrenar el clasificador sobre la proyección LDA
-        classifier_mach = MLJ.machine(
-            deepcopy(classifier),
-            X_train_lda,
-            y_train_fold
-        )
-
-        MLJ.fit!(classifier_mach, verbosity=0)
-
-        predictions = classifier isa MLJLIBSVMInterface.SVC ?
-            MLJ.predict(classifier_mach, X_valid_lda) :
-            MLJ.predict_mode(classifier_mach, X_valid_lda)
-
-        metrics = classification_metrics(
-            y_valid_fold,
-            predictions
-        )
-
-        push!(
-            results,
-            (
-                model_name,
-                fold_number,
-                first(unique(fold.validation.batch)),
-                metrics.accuracy,
-                metrics.macro_f1,
-                num_components
-            )
-        )
-    end
-
-    return results
-end
-
-
 ICA = MLJ.@load ICA pkg=MultivariateStats verbosity=0
 
-function evaluate_ica_pipeline(
-    classifier,
-    filter_model,
-    folds,
-    feature_cols;
-    outdim::Int=32,
-    maxiter::Int=500,
-    tol::Float64=1e-5,
-    model_name::String="modelo con ICA"
-)
-    results = DataFrame(
-        model=String[],
-        fold=Int[],
-        validation_batch=Int[],
-        accuracy=Float64[],
-        macro_f1=Float64[],
-        ica_components=Int[]
-    )
-
-    for (fold_number, fold) in enumerate(folds)
-
-        # Preparar entrenamiento y validación
-        X_train_fold, y_train_fold =
-            prepare_xy(fold.train, feature_cols)
-
-        X_valid_fold, y_valid_fold =
-            prepare_xy(fold.validation, feature_cols)
-
-        levels!(y_valid_fold, levels(y_train_fold))
-
-        # 1. Ajustar Min-Max únicamente con entrenamiento
-        minmax_mach = MLJ.machine(
-            MinMaxNode(),
-            X_train_fold
-        )
-
-        MLJ.fit!(minmax_mach, verbosity=0)
-
-        X_train_processed = MLJ.transform(
-            minmax_mach,
-            X_train_fold
-        )
-
-        X_valid_processed = MLJ.transform(
-            minmax_mach,
-            X_valid_fold
-        )
-
-        # 2. Aplicar el filtro, si existe
-        if filter_model !== nothing
-            filter_mach = MLJ.machine(
-                deepcopy(filter_model),
-                X_train_processed,
-                y_train_fold
-            )
-
-            MLJ.fit!(filter_mach, verbosity=0)
-
-            X_train_processed = MLJ.transform(
-                filter_mach,
-                X_train_processed
-            )
-
-            X_valid_processed = MLJ.transform(
-                filter_mach,
-                X_valid_processed
-            )
-        end
-
-        # No se pueden pedir más componentes que variables disponibles
-        number_features = size(
-            MLJBase.matrix(X_train_processed),
-            2
-        )
-
-        actual_outdim = min(outdim, number_features)
-
-        # 3. Ajustar ICA solo con entrenamiento
-        ica_model = ICA(
-            outdim=actual_outdim,
-            alg=:fastica,
-            fun=:gaus,
-            do_whiten=true,
-            maxiter=maxiter,
-            tol=tol
-        )
-
-        ica_mach = MLJ.machine(
-            ica_model,
-            X_train_processed
-        )
-
-        MLJ.fit!(ica_mach, verbosity=0)
-
-        X_train_ica = MLJ.transform(
-            ica_mach,
-            X_train_processed
-        )
-
-        X_valid_ica = MLJ.transform(
-            ica_mach,
-            X_valid_processed
-        )
-
-        # Número real de componentes obtenidos
-        num_components = size(
-            MLJBase.matrix(X_train_ica),
-            2
-        )
-
-        # 4. Entrenar el clasificador sobre la proyección ICA
-        classifier_mach = MLJ.machine(
-            deepcopy(classifier),
-            X_train_ica,
-            y_train_fold
-        )
-
-        MLJ.fit!(classifier_mach, verbosity=0)
-
-        predictions = classifier isa MLJLIBSVMInterface.SVC ?
-            MLJ.predict(classifier_mach, X_valid_ica) :
-            MLJ.predict_mode(classifier_mach, X_valid_ica)
-
-        metrics = classification_metrics(
-            y_valid_fold,
-            predictions
-        )
-
-        push!(
-            results,
-            (
-                model_name,
-                fold_number,
-                first(unique(fold.validation.batch)),
-                metrics.accuracy,
-                metrics.macro_f1,
-                num_components
-            )
-        )
-    end
-
-    return results
+# PCA e ICA son transformadores de MLJ y entran directamente en una pipeline.
+# El LDA de MLJ es un clasificador, y una pipeline solo admite un modelo
+# supervisado (el ultimo). Este nodo lo usa solo como proyeccion: aprende las
+# direcciones con X e y y despues transforma los datos.
+mutable struct LDANode <: MLJModelInterface.Unsupervised
+    outdim::Int
+    regcoef::Float64
 end
+
+LDANode(; outdim::Int=0, regcoef::Float64=1e-6) = LDANode(outdim, regcoef)
+
+# necesita la etiqueta al entrenar
+MLJModelInterface.target_in_fit(::Type{<:LDANode}) = true
+MLJModelInterface.fit_data_scitype(::Type{<:LDANode}) =
+    Tuple{MLJModelInterface.Table(MLJModelInterface.Continuous), AbstractVector{<:MLJModelInterface.Finite}}
+
+function MLJModelInterface.fit(nodo::LDANode, verbosity::Int, X, y)
+    mach = MLJ.machine(LDA(outdim=nodo.outdim, regcoef=nodo.regcoef), X, y)
+    MLJ.fit!(mach, verbosity=0)
+    return mach, nothing, NamedTuple()
+end
+
+MLJModelInterface.transform(::LDANode, mach, Xnew) = MLJ.transform(mach, Xnew)
 
 
 println()
@@ -1483,110 +1008,50 @@ show(
 println()
 
 
-mlp_50 = NeuralNetworkClassifier(
-    builder=MLJFlux.MLP(
-        hidden=(50,),
-        σ=Flux.relu
-    ),
+# MLP con la configuracion comun a todas las redes del script
+crear_mlp(hidden) = NeuralNetworkClassifier(
+    builder=MLJFlux.MLP(hidden=hidden, σ=Flux.relu),
     optimiser=Optimisers.Adam(0.001),
     batch_size=64,
     epochs=100,
     rng=Random.MersenneTwister(104)
 )
 
-resultados_anova = evaluate_pca_pipeline(
-    mlp_50,
-    FeatureFilters.ANOVAFilter(k=64),
-    folds,
-    feature_cols;
-    maxoutdim=32,
-    variance_ratio=0.95,
-    model_name="ANOVA + PCA + MLP [50]"
-)
 
+# Combinaciones de filtro, proyeccion y modelo. Todas son pipelines de MLJ:
+# Min-Max, filtro, proyeccion y clasificador se ajustan dentro de cada fold
+# solo con su parte de entrenamiento
+pipelines_tecnicas = [
+    ("ANOVA + PCA + MLP [50]",
+        MinMaxNode() |> FeatureFilters.ANOVAFilter(k=64) |>
+        PCA(maxoutdim=32, variance_ratio=0.95) |> crear_mlp((50,))),
 
-resultados_pearson = evaluate_filtered_pipeline(
-    KNNClassifier(K=10),
-    FeatureFilters.PearsonFilter(k=64),
-    folds,
-    feature_cols;
-    model_name="Pearson + KNN k=10"
-)
+    ("Pearson + KNN k=10",
+        MinMaxNode() |> FeatureFilters.PearsonFilter(k=64) |> KNNClassifier(K=10)),
 
+    ("Spearman + SVM C=0.5",
+        MinMaxNode() |> FeatureFilters.SpearmanFilter(k=64) |> SVMClassifier(cost=0.5)),
 
-resultados_spearman = evaluate_filtered_pipeline(
-    SVMClassifier(cost=0.5),
-    FeatureFilters.SpearmanFilter(k=64),
-    folds,
-    feature_cols;
-    model_name="Spearman + SVM C=0.5"
-)
+    ("Kendall + KNN k=1",
+        MinMaxNode() |> FeatureFilters.KendallFilter(k=64) |> KNNClassifier(K=1)),
 
+    ("Mutual Information + LDA + MLP [100]",
+        MinMaxNode() |> FeatureFilters.MutualInformationFilter(k=64, n_bins=10) |>
+        LDANode(outdim=0) |> crear_mlp((100,))),
 
-resultados_kendall = evaluate_filtered_pipeline(
-    KNNClassifier(K=1),
-    FeatureFilters.KendallFilter(k=64),
-    folds,
-    feature_cols;
-    model_name="Kendall + KNN k=1"
-)
-
-
-mlp_100 = NeuralNetworkClassifier(
-    builder=MLJFlux.MLP(
-        hidden=(100,),
-        σ=Flux.relu
-    ),
-    optimiser=Optimisers.Adam(0.001),
-    batch_size=64,
-    epochs=100,
-    rng=Random.MersenneTwister(104)
-)
-
-resultados_mutual_information = evaluate_lda_pipeline(
-    mlp_100,
-    FeatureFilters.MutualInformationFilter(
-        k=64,
-        n_bins=10
-    ),
-    folds,
-    feature_cols;
-    outdim=0,
-    model_name="Mutual Information + LDA + MLP [100]"
-)
-
-
-resultados_rfe = evaluate_ica_pipeline(
-    SVMClassifier(cost=1.0),
-    FeatureFilters.RFEFilter(
-        k=5,
-        step=0.5
-    ),
-    folds,
-    feature_cols;
-    outdim=2,
-    maxiter=5000,
-    tol=1e-2,
-    model_name="RFE 5 + ICA 2 + SVM C=1.0"
-)
-
-
-columnas_comunes = [
-    :model,
-    :fold,
-    :validation_batch,
-    :accuracy,
-    :macro_f1
+    ("RFE 5 + ICA 2 + SVM C=1.0",
+        MinMaxNode() |> FeatureFilters.RFEFilter(k=5, step=0.5) |>
+        ICA(outdim=2, alg=:fastica, fun=:gaus, do_whiten=true, maxiter=5000, tol=1e-2) |>
+        SVMClassifier(cost=1.0))
 ]
 
-resultados_tecnicas = vcat(
-    select(resultados_anova, columnas_comunes),
-    select(resultados_pearson, columnas_comunes),
-    select(resultados_spearman, columnas_comunes),
-    select(resultados_kendall, columnas_comunes),
-    select(resultados_mutual_information, columnas_comunes),
-    select(resultados_rfe, columnas_comunes)
-)
+resultados_tecnicas = vcat([
+    evaluate_pipeline(pipeline, folds, feature_cols; model_name=nombre)
+    for (nombre, pipeline) in pipelines_tecnicas
+]...)
+
+# columnas que comparten todas las tablas de resultados
+columnas_comunes = [:model, :fold, :validation_batch, :accuracy, :macro_f1]
 
 
 resumen_tecnicas = combine(
@@ -1646,10 +1111,10 @@ modelos_ensemble = [
 
 # - EvoTree: 50 y 100 estimadores con learning rate 0.2
     ("EvoTree 50 arboles",
-        EvoTreeClassifier(nrounds=50, eta=0.2, rng=104)),
+        EvoTreeClassifier(nrounds=50, eta=0.2, seed=104)),
 
     ("EvoTree 100 arboles",
-        EvoTreeClassifier(nrounds=100, eta=0.2, rng=104))
+        EvoTreeClassifier(nrounds=100, eta=0.2, seed=104))
 ]
 
 
@@ -1667,17 +1132,11 @@ resultados_ensemble_sin = vcat([
 
 # 3.2 Ensembles con PCA (95 %)
 resultados_ensemble_pca = vcat([
-    select(
-        evaluate_pca_pipeline(
-            modelo,
-            nothing,            # sin filtro previo
-            folds,
-            feature_cols;
-            maxoutdim=0,        # 0 = sin limite, manda variance_ratio
-            variance_ratio=0.95,
-            model_name="$nombre + PCA 95%"
-        ),
-        columnas_comunes
+    evaluate_pipeline(
+        MinMaxNode() |> PCA(maxoutdim=0, variance_ratio=0.95) |> modelo,   # 0 = sin limite de componentes
+        folds,
+        feature_cols;
+        model_name="$nombre + PCA 95%"
     )
     for (nombre, modelo) in modelos_ensemble
 ]...)
@@ -1699,17 +1158,6 @@ println()
 # 4. EVALUACION FINAL SOBRE TEST
 # ==============================================================================
 
-# 4.1 Reconstruccion de todas las configuraciones evaluadas en la CV
-# Cada entrada: nombre usado en la CV => funcion (folds, nombre) -> resultados
-
-crear_mlp(hidden) = NeuralNetworkClassifier(
-    builder=MLJFlux.MLP(hidden=hidden, σ=Flux.relu),
-    optimiser=Optimisers.Adam(0.001),
-    batch_size=64,
-    epochs=100,
-    rng=Random.MersenneTwister(104)
-)
-
 evaluadores = Dict{String, Function}()
 
 for k in valores_k
@@ -1727,37 +1175,16 @@ for config in arquitecturas_mlp
         evaluate_pipeline(MinMaxNode() |> crear_mlp(config.hidden), f, feature_cols; model_name=n)
 end
 
-evaluadores["ANOVA + PCA + MLP [50]"] = (f, n) ->
-    evaluate_pca_pipeline(crear_mlp((50,)), FeatureFilters.ANOVAFilter(k=64), f, feature_cols;
-        maxoutdim=32, variance_ratio=0.95, model_name=n)
-
-evaluadores["Pearson + KNN k=10"] = (f, n) ->
-    evaluate_filtered_pipeline(KNNClassifier(K=10), FeatureFilters.PearsonFilter(k=64), f, feature_cols;
-        model_name=n)
-
-evaluadores["Spearman + SVM C=0.5"] = (f, n) ->
-    evaluate_filtered_pipeline(SVMClassifier(cost=0.5), FeatureFilters.SpearmanFilter(k=64), f, feature_cols;
-        model_name=n)
-
-evaluadores["Kendall + KNN k=1"] = (f, n) ->
-    evaluate_filtered_pipeline(KNNClassifier(K=1), FeatureFilters.KendallFilter(k=64), f, feature_cols;
-        model_name=n)
-
-evaluadores["Mutual Information + LDA + MLP [100]"] = (f, n) ->
-    evaluate_lda_pipeline(crear_mlp((100,)), FeatureFilters.MutualInformationFilter(k=64, n_bins=10),
-        f, feature_cols; outdim=0, model_name=n)
-
-evaluadores["RFE 5 + ICA 2 + SVM C=1.0"] = (f, n) ->
-    evaluate_ica_pipeline(SVMClassifier(cost=1.0), FeatureFilters.RFEFilter(k=5, step=0.5),
-        f, feature_cols; outdim=2, maxiter=5000, tol=1e-2, model_name=n)
-
+for (nombre, pipeline) in pipelines_tecnicas
+    evaluadores[nombre] = (f, n) -> evaluate_pipeline(pipeline, f, feature_cols; model_name=n)
+end
 for (nombre, modelo) in modelos_ensemble
     evaluadores["$nombre sin reduccion"] = (f, n) ->
         evaluate_pipeline(MinMaxNode() |> modelo, f, feature_cols; model_name=n)
 
     evaluadores["$nombre + PCA 95%"] = (f, n) ->
-        evaluate_pca_pipeline(modelo, nothing, f, feature_cols;
-            maxoutdim=0, variance_ratio=0.95, model_name=n)
+        evaluate_pipeline(MinMaxNode() |> PCA(maxoutdim=0, variance_ratio=0.95) |> modelo,
+            f, feature_cols; model_name=n)
 end
 
 
