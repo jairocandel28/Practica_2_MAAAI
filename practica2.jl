@@ -1,6 +1,6 @@
 
 # ==============================================================================
-# 0. PAQUETES
+# PAQUETES
 # ==============================================================================
 
 
@@ -41,13 +41,14 @@ using MLJFlux
 import Flux
 import Optimisers
 Random.seed!(104)
-# SVM de LIBSVM 
 using LIBSVM, MLJLIBSVMInterface
 using StatsBase
 SVMClassifier = MLJ.@load SVC pkg=LIBSVM verbosity=0
 
-
+# ==============================================================================
 # 1. PREPARACIÓN DE DATOS
+# ==============================================================================
+
 ## 1.1 Cargar el conjunto de datos
 
 # directorio donde hemos descomprimido los datos
@@ -67,7 +68,7 @@ const GAS_LABELS = Dict(
     6 => "Toluene"
 )
 
-## funcion para cargar un batch de datos
+# funcion para cargar un batch de datos
 
 function loadGasBatch(filepath, batch_id)
     lines = readlines(filepath)
@@ -103,7 +104,7 @@ end
 
 
 
-## unificamos todos los batches
+# unificamos todos los batches
 
 batch_files = ["batch$j.dat" for j in 1:10]
 
@@ -119,7 +120,7 @@ println("Dataset completo: ", size(data))
 feature_cols = [Symbol("sensor_$j") for j in 1:128]
 
 
-## descripción del dataset
+# descripción del dataset
 
 println("\n========== DESCRIPCION DEL DATASET ==========")
 println("Instancias: ", nrow(data))
@@ -148,7 +149,7 @@ show(stdout, tabla_gas_batch; allrows=true, allcols=true, truncate=0)
 println()
 
 
-## 1.2 Análisis de valores faltantes
+# 1.2 Análisis de valores faltantes
 
 
 missing_by_feature = [
@@ -166,7 +167,7 @@ println("Porcentaje global: ", missing_percentage, "%")
 println("Porcentaje por variable: ", all(iszero, missing_by_feature) ? "0% en las 128 variables" : 100 .* missing_by_feature ./ nrow(data))
 println("Valores ausentes por batch: ", missing_by_batch)
 
-## 1.4 Partición temporal hold-out
+# 1.4 Partición temporal hold-out
 
 # ultimo batch para test (aunque supone un 20% del total de instancias)
 test_batch = maximum(data.batch)
@@ -224,7 +225,7 @@ for (i, fold) in enumerate(folds)
     println("Instancias validacion: ", nrow(fold.validation))
 end
 
-## 1.6 Normalización de características
+# 1.6 Normalización de características
 
 # nodo de normalizacion compatible con MLJ
 mutable struct MinMaxNode <: MLJModelInterface.Unsupervised
@@ -270,8 +271,10 @@ end
 minmax_pipeline(model) = MinMaxNode() |> model
 
 
-
+# ==============================================================================
 # 2. MODELOS BASICOS Y SELECCION DE ATRIBUTOS
+# ==============================================================================
+
 module FeatureFilters
 
 using MLJBase, MLJModelInterface, Tables
@@ -829,10 +832,7 @@ PCA = MLJ.@load PCA pkg=MultivariateStats verbosity=0
 LDA = MLJ.@load LDA pkg=MultivariateStats verbosity=0
 ICA = MLJ.@load ICA pkg=MultivariateStats verbosity=0
 
-# PCA e ICA son transformadores de MLJ y entran directamente en una pipeline.
-# El LDA de MLJ es un clasificador, y una pipeline solo admite un modelo
-# supervisado (el ultimo). Este nodo lo usa solo como proyeccion: aprende las
-# direcciones con X e y y despues transforma los datos.
+
 mutable struct LDANode <: MLJModelInterface.Unsupervised
     outdim::Int
     regcoef::Float64
@@ -1018,9 +1018,7 @@ crear_mlp(hidden) = NeuralNetworkClassifier(
 )
 
 
-# Combinaciones de filtro, proyeccion y modelo. Todas son pipelines de MLJ:
-# Min-Max, filtro, proyeccion y clasificador se ajustan dentro de cada fold
-# solo con su parte de entrenamiento
+# Combinaciones de filtro, proyeccion y modelo. 
 pipelines_tecnicas = [
     ("ANOVA + PCA + MLP [50]",
         MinMaxNode() |> FeatureFilters.ANOVAFilter(k=64) |>
@@ -1077,8 +1075,9 @@ show(
 )
 println()
 
-
-# --- Modelos de Ensemble ---
+# ==============================================================================
+# 3.MODELOS DE ENSEMBLE
+# ==============================================================================
 
 AdaBoostStumpClassifier = MLJ.@load AdaBoostStumpClassifier pkg=DecisionTree verbosity=0
 EvoTreeClassifier       = MLJ.@load EvoTreeClassifier pkg=EvoTrees verbosity=0
@@ -1152,7 +1151,6 @@ println()
 
 
 
-# --- EVALUACIÓN FINAL ---
 
 # ==============================================================================
 # 4. EVALUACION FINAL SOBRE TEST
@@ -1188,7 +1186,7 @@ for (nombre, modelo) in modelos_ensemble
 end
 
 
-# 4.2 Seleccion automatica del mejor modelo de cada tipo segun la CV
+# Seleccion automatica del mejor modelo de cada tipo segun la CV
 
 function tipo_modelo(nombre)
     occursin("Bagging", nombre)  && return "Bagging"    # antes que KNN
@@ -1215,7 +1213,7 @@ show(stdout, mejores_cv; allrows=true, allcols=true, truncate=0)
 println()
 
 
-# 4.3 Entrenamiento con todos los batches de entrenamiento y evaluacion en test
+# Entrenamiento con todos los batches de entrenamiento y evaluacion en test
 # Un unico "fold": entrenamiento = batches 1-9, validacion = test
 fold_final = [(train = train_data, validation = test_data)]
 
@@ -1241,7 +1239,7 @@ show(stdout, comparacion; allrows=true, allcols=true, truncate=0)
 println()  
 
 # ==============================================================================
-# 4.4 MODELOS COMPUESTOS (evaluacion en test)
+# MODELOS COMPUESTOS (evaluacion en test)
 # ==============================================================================
 
 using CondaPkg
@@ -1257,8 +1255,7 @@ ProbabilisticSVC       = MLJ.@load ProbabilisticSVC pkg=LIBSVM verbosity=0
 
 # Hard Voting como nodo de MLJ: el entrenamiento se divide en n particiones
 # estratificadas por gas (semilla 104), se entrena una copia del modelo base en
-# cada una y la prediccion es el voto mayoritario (si todos los votos son
-# distintos, gana el del primer modelo). El modelo base debe ser determinista (SVM).
+# cada una y la prediccion es el voto mayoritario.
 mutable struct HardVotingNode <: MLJModelInterface.Deterministic
     modelo_base
     n_particiones::Int
@@ -1276,7 +1273,7 @@ MLJModelInterface.target_scitype(::Type{<:HardVotingNode}) =
 
 function MLJModelInterface.fit(modelo::HardVotingNode, verbosity::Int, X, y)
 
-    # particiones estratificadas por gas
+    # particiones por gas
     fracciones = fill(1 / modelo.n_particiones, modelo.n_particiones - 1)
     particiones = MLJ.partition(1:length(y), fracciones...;
         shuffle=true, rng=modelo.semilla, stratify=y)
@@ -1343,8 +1340,7 @@ resultados_compuestos = vcat([
 
 
 
-# CatBoost: se entrena sin Min-Max (los arboles no dependen de la escala).
-# Sus predicciones llegan como una lista de Python y las pasamos a texto
+# CatBoost
 println("Evaluando en test: CatBoost (por defecto)")
 
 X_train_cb, y_train_cb = prepare_xy(train_data, feature_cols)
@@ -1432,7 +1428,7 @@ X_test_matriz = MLJ.matrix(X_test_vis)
 
 
 
-# dibuja la proyeccion de entrenamiento y la de test una al lado de la otra
+# dibuja la proyeccion de entrenamiento y la de test
 function dibujar_proyeccion(nombre, train_2d, test_2d, y_train, y_test)
 
     grafico_train = scatter(train_2d[:, 1], train_2d[:, 2],
@@ -1514,7 +1510,6 @@ dibujar_proyeccion("ICA", ica_train, ica_test, y_train_vis, y_test_vis)
 
 #  t-SNE
 
-# ManifoldLearning trabaja con las instancias en columnas, por eso trasponemos
 println("Calculando t-SNE...")
 Random.seed!(104)
 tsne_modelo = ManifoldLearning.fit(ManifoldLearning.TSNE, Matrix(X_train_matriz'); maxoutdim=2)
@@ -1584,7 +1579,7 @@ isomap_test = Matrix(ManifoldLearning.predict(isomap_modelo, Matrix(X_test_matri
 dibujar_proyeccion("Isomap", isomap_train, isomap_test, y_manifold[puntos_isomap], y_test_vis)
 
 
-## 5.9 LLE
+## LLE
 
 println("Calculando LLE...")
 lle_modelo = ManifoldLearning.fit(ManifoldLearning.LLE, Matrix(X_manifold'); maxoutdim=2)
@@ -1602,17 +1597,12 @@ dibujar_proyeccion("LLE", lle_train, lle_test, y_manifold[puntos_lle], y_test_vi
 # ==============================================================================
 # 6. SIGNIFICACION DE LAS VARIABLES (Random Forest y XGBoost)
 # ==============================================================================
-#
-# Todo este apartado usa UNICAMENTE los batches de entrenamiento (1-9).
+
+# Todo este apartado usa los batches de entrenamiento (1-9).
 # El batch de test (10) no se usa ni para calcular importancias ni para medir
 # la deriva, para no introducir informacion del test en ningun analisis.
-#
-# No se aplica Min-Max: los arboles son invariantes a transformaciones
-# monotonas de cada variable y aqui no se evalua sobre datos nuevos, asi que
-# las importancias serian exactamente las mismas con o sin normalizar.
 
-
-## 6.1 Nombres descriptivos de las variables
+## Nombres de las variables
 
 tipos_caracteristica = ["DR", "|DR|", "EMAi0.001", "EMAi0.01", "EMAi0.1",
                         "EMAd0.001", "EMAd0.01", "EMAd0.1"]
@@ -1627,7 +1617,7 @@ nombres_variables = [
 etiquetas_sensores = ["S" * lpad(s, 2, '0') for s in 1:16]
 
 
-## 6.2 Funciones auxiliares
+# Funciones auxiliares
 
 crear_rf_importancia() = RandomForestClassifier(n_trees=500, max_depth=10, rng=104)
 
@@ -1660,7 +1650,7 @@ solapamiento_top(a, b, k) =
     length(intersect(sortperm(a, rev=true)[1:k], sortperm(b, rev=true)[1:k])) / k
 
 
-## 6.3 Importancia global (entrenamiento con los batches 1-9)
+# Importancia global (entrenamiento con los batches 1-9)
 
 println("\n========== IMPORTANCIA DE VARIABLES (BATCHES 1-9) ==========")
 
@@ -1681,7 +1671,7 @@ println("Variables comunes en el top-20: ", round(Int, 100 * solapamiento_top(im
 println("Variables con importancia 0 en XGBoost: ", count(iszero, importancia_xgb))
 
 
-## 6.4 Puntuacion de deriva de cada variable
+# Puntuacion de deriva de cada variable
 
 function eta_cuadrado(valores, grupos)
     media = mean(valores)
@@ -1715,7 +1705,7 @@ end
 deriva_variables = puntuacion_deriva(train_data, feature_cols)
 
 
-## 6.5 Tablas de importancia
+# Tablas de importancia
 
 tabla_importancia = DataFrame(
     variable = nombres_variables,
@@ -1767,7 +1757,7 @@ println("Importancia acumulada de los 3 sensores principales (",
     round(sum(tabla_sensores.importancia_xgb[top3_sensores]), digits=3))
 
 
-## 6.6 Graficos de importancia global
+# Graficos de importancia global
 
 function grafico_top_importancia(importancias, titulo, color; k=20)
     orden = sortperm(importancias, rev=true)[1:k]
@@ -1788,7 +1778,7 @@ grafico_importancia_global = plot(
 savefig(grafico_importancia_global, "figuras/importancia_top20.png")
 display(grafico_importancia_global)
 
-## 6.7 Estabilidad de la importancia entre batches
+# Estabilidad de la importancia entre batches
 
 # se entrena un modelo independiente con cada batch de entrenamiento
 batches_importancia = sort(unique(train_data.batch))
@@ -1866,7 +1856,7 @@ show(stdout, first(tabla_estabilidad, 15); allrows=true, allcols=true, truncate=
 println()
 
 
-## 6.8 Graficos de estabilidad
+# Graficos de estabilidad
 
 function heatmap_correlacion(C, batches, titulo)
     n = size(C, 1)
@@ -1900,7 +1890,7 @@ savefig(grafico_estabilidad, "figuras/estabilidad_importancia_batches.png")
 display(grafico_estabilidad)
 
 
-## 6.9 Relacion entre importancia y deriva
+# Relacion entre importancia y deriva
 
 top20_importancia = orden_importancia[1:20]
 rho_importancia_deriva = corspearman(importancia_media, deriva_variables)
@@ -1934,7 +1924,8 @@ vline!(grafico_importancia_deriva, [importancia_media[orden_importancia[20]]]; l
 
 savefig(grafico_importancia_deriva, "figuras/importancia_vs_deriva.png")
 display(grafico_importancia_deriva)
-## 6.10 Resumen para la memoria
+
+# Resumen para la memoria
 
 println("\n========== RESUMEN SIGNIFICACION DE VARIABLES ==========")
 println("Top-5 RF:      ", join(nombres_variables[sortperm(importancia_rf, rev=true)[1:5]], ", "))
@@ -1969,15 +1960,12 @@ println("rho importancia-deriva: ", round(rho_importancia_deriva, digits=3))
 #      de lo que se esperaria por azar.
 #   2. Test de Nemenyi: dos configuraciones son distintas si sus rangos medios  
 #      se diferencian mas que la distancia critica (CD).
-# No se usa Wilcoxon por parejas: con solo 5 folds su p-valor minimo es
-# 0.0625, asi que nunca podria salir significativo al 5 %.
-
 import Distributions
 
 
-## 7.1 Funciones auxiliares
+#Funciones auxiliares
 
-# agrupamos los tres tipos de ensemble en una sola familia
+# agrupamos los tres tipos de ensemble
 function familia_modelo(nombre)
     tipo = tipo_modelo(nombre)
     if tipo == "Bagging" || tipo == "AdaBoost" || tipo == "EvoTree"
@@ -2036,7 +2024,6 @@ function test_friedman(resultados)
 end
 
 # barras con la macro-F1 media y su desviacion, ordenadas por rango medio
-# (en azul, las configuraciones que no se distinguen de la mejor)
 function grafico_comparacion(familia, resultado)
 
     tabla = resultado.tabla
@@ -2057,7 +2044,7 @@ function grafico_comparacion(familia, resultado)
 end
 
 
-## 7.2 Comparacion de cada familia de modelos
+# Comparacion de cada familia de modelos
 
 resultados_cv_todos = vcat(resultados_knn, resultados_svm, resultados_mlp,
                            resultados_tecnicas, resultados_ensemble)
@@ -2086,7 +2073,7 @@ for familia in ["KNN", "SVM", "MLP", "Ensembles"]
 end
 
 
-## 7.3 Validacion cruzada frente a test (mejor modelo de cada tipo)
+# Validacion cruzada frente a test (mejor modelo de cada tipo)
 
 posiciones = collect(1:nrow(comparacion))
 
@@ -2104,7 +2091,6 @@ savefig(grafico_cv_test, "figuras/cv_frente_a_test.png")
 display(grafico_cv_test)
 
 
-# valor fold, para punto de memoria 8.3
 # macro-F1 de cada batch de validacion y del test (mejor configuracion de cada tipo)
 tabla_por_batch = DataFrame(model = mejores_cv.model)
 for b in sort(unique(resultados_cv_todos.validation_batch))
@@ -2124,7 +2110,8 @@ println()
 # ==============================================================================
 # 8. VALIDACION INCORRECTA (ALEATORIA) FRENTE A LA CORRECTA (POR BATCHES)
 # ==============================================================================
-## 8.1 Folds aleatorios
+
+# Folds aleatorios
 
 Random.seed!(104)
 indices_mezclados = shuffle(1:nrow(train_data))
@@ -2145,7 +2132,7 @@ for i in 1:5
 end
 
 
-## 8.2 Comparacion
+# Comparacion
 
 modelos_validacion = ["KNN k=10 sin filtro", "ANOVA + PCA + MLP [50]"]
 
@@ -2180,7 +2167,7 @@ show(stdout, tabla_validacion; allrows=true, allcols=true, truncate=0)
 println()
 
 
-## 8.3 Grafico
+# Grafico
 
 posiciones_val = collect(1:nrow(tabla_validacion))
 
