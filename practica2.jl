@@ -891,9 +891,8 @@ resumen_knn = combine(
 
 sort!(resumen_knn, :macro_f1_media, rev=true)
 
-show(resumen_knn)
+show(stdout, resumen_knn; allrows=true, allcols=true, truncate=0)
 println()
-
 
 # SVM
 
@@ -1243,8 +1242,7 @@ println()
 # MODELOS COMPUESTOS (evaluacion en test)
 # ==============================================================================
 
-using CondaPkg
-CondaPkg.add("pandas"; version="<3")
+
 using StatsBase
 
 RandomForestClassifier = MLJ.@load RandomForestClassifier pkg=DecisionTree verbosity=0

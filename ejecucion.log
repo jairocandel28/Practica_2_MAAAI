@@ -1,0 +1,431 @@
+  Activating project at `C:\Users\jairo\Desktop\MAAI\Practica2\Practica_2_MAAAI`
+[ Info: lib_lightgbm found in system dirs!
+┌ Warning: Found 2 connected components. Largest component is selected.
+└ @ ManifoldLearning C:\Users\jairo\.julia\packages\ManifoldLearning\qUlAd\src\utils.jl:95
+┌ Warning: Found 52 connected components. Largest component is selected.
+└ @ ManifoldLearning C:\Users\jairo\.julia\packages\ManifoldLearning\qUlAd\src\utils.jl:95
+Dataset completo: (13910, 131)
+
+========== DESCRIPCION DEL DATASET ==========
+Instancias: 13910
+Caracteristicas: 128
+Clases: 6
+Batches: 10
+
+Distribucion de clases:
+Acetaldehyde: 1936
+Acetone: 3009
+Ammonia: 1641
+Ethanol: 2565
+Ethylene: 2926
+Toluene: 1833
+
+Distribucion por batch:
+Batch 1: 445
+Batch 2: 1244
+Batch 3: 1586
+Batch 4: 161
+Batch 5: 197
+Batch 6: 2300
+Batch 7: 3613
+Batch 8: 294
+Batch 9: 470
+Batch 10: 3600
+
+Instancias por gas y batch:
+6×11 DataFrame
+ Row │ gas           batch_1  batch_2  batch_3  batch_4  batch_5  batch_6  batch_7  batch_8  batch_9  batch_10
+     │ String        Int64    Int64    Int64    Int64    Int64    Int64    Int64    Int64    Int64    Int64
+─────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ Acetaldehyde       30      109      240       30       46       29      744       33       75       600
+   2 │ Acetone            70      532      275       12       63      606      630      143       78       600
+   3 │ Ammonia            83      100      216       12       20      110      360       40      100       600
+   4 │ Ethanol            90      164      365       64       28      514      649       30       61       600
+   5 │ Ethylene           98      334      490       43       40      574      662       30       55       600
+   6 │ Toluene            74        5        0        0        0      467      568       18      101       600
+
+========== VALORES AUSENTES ==========
+Porcentaje global: 0.0%
+Porcentaje por variable: 0% en las 128 variables
+Valores ausentes por batch: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+========== PARTICION HOLDOUT ==========
+Batches de entrenamiento: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+Batches de test: [10]
+Instancias de entrenamiento: 10310
+Instancias de test: 3600
+Porcentaje de test: 25.88%
+
+========== VALIDACION 5-FOLD ==========
+
+Fold 1
+Batches entrenamiento: [1, 2, 3, 4]
+Batch validacion: [5]
+Instancias entrenamiento: 3436
+Instancias validacion: 197
+
+Fold 2
+Batches entrenamiento: [1, 2, 3, 4, 5]
+Batch validacion: [6]
+Instancias entrenamiento: 3633
+Instancias validacion: 2300
+
+Fold 3
+Batches entrenamiento: [1, 2, 3, 4, 5, 6]
+Batch validacion: [7]
+Instancias entrenamiento: 5933
+Instancias validacion: 3613
+
+Fold 4
+Batches entrenamiento: [1, 2, 3, 4, 5, 6, 7]
+Batch validacion: [8]
+Instancias entrenamiento: 9546
+Instancias validacion: 294
+
+Fold 5
+Batches entrenamiento: [1, 2, 3, 4, 5, 6, 7, 8]
+Batch validacion: [9]
+Instancias entrenamiento: 9840
+Instancias validacion: 470
+
+3×5 DataFrame
+ Row │ model                accuracy_media  accuracy_desviacion  macro_f1_media  macro_f1_desviacion
+     │ String               Float64         Float64              Float64         Float64
+─────┼───────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ KNN k=10 sin filtro        0.829362            0.0972634        0.819044             0.122646
+   2 │ KNN k=1 sin filtro         0.830269            0.123083         0.814392             0.156154
+   3 │ KNN k=20 sin filtro        0.775715            0.0705546        0.755376             0.111923
+3×5 DataFrame
+ Row │ model                     accuracy_media  accuracy_desviacion  macro_f1_media  macro_f1_desviacion
+     │ String                    Float64         Float64              Float64         Float64
+─────┼────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ SVM RBF C=1.0 sin filtro        0.822564             0.14539         0.816377             0.154742
+   2 │ SVM RBF C=0.5 sin filtro        0.753716             0.136232        0.74127              0.146636
+   3 │ SVM RBF C=0.1 sin filtro        0.52156              0.175482        0.463057             0.13859
+3×5 DataFrame
+ Row │ model                     accuracy_media  accuracy_desviacion  macro_f1_media  macro_f1_desviacion
+     │ String                    Float64         Float64              Float64         Float64
+─────┼────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ MLP [50] sin filtro             0.753799             0.15205         0.735588             0.149482
+   2 │ MLP [100, 50] sin filtro        0.741022             0.141658        0.72497              0.146333
+   3 │ MLP [100] sin filtro            0.700754             0.206513        0.696966             0.180571
+6×5 DataFrame
+ Row │ model                                 accuracy_media  accuracy_desviacion  macro_f1_media  macro_f1_desviacion
+     │ String                                Float64         Float64              Float64         Float64
+─────┼────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ Kendall + KNN k=1                           0.829298            0.104737         0.805228             0.150008
+   2 │ Pearson + KNN k=10                          0.804019            0.0850322        0.781763             0.118131
+   3 │ ANOVA + PCA + MLP [50]                      0.776992            0.142239         0.749556             0.162516
+   4 │ Mutual Information + LDA + MLP [100]        0.769836            0.250596         0.728393             0.28174
+   5 │ Spearman + SVM C=0.5                        0.703868            0.157928         0.704124             0.180067
+   6 │ RFE 5 + ICA 2 + SVM C=1.0                   0.336305            0.139687         0.241822             0.204604
+
+========== ENSEMBLES (CV 5-FOLD) ==========
+10×5 DataFrame
+ Row │ model                                    accuracy_media  accuracy_desviacion  macro_f1_media  macro_f1_desviacion
+     │ String                                   Float64         Float64              Float64         Float64
+─────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ Bagging KNN k=5 (50 est.) sin reduccion        0.839753             0.104897        0.830159             0.129225
+   2 │ Bagging KNN k=5 (10 est.) sin reduccion        0.838687             0.104459        0.829149             0.128164
+   3 │ Bagging KNN k=5 (10 est.) + PCA 95%            0.751145             0.100287        0.76085              0.111105
+   4 │ Bagging KNN k=5 (50 est.) + PCA 95%            0.749818             0.100428        0.759448             0.110618
+   5 │ EvoTree 100 arboles + PCA 95%                  0.753981             0.157995        0.748932             0.146828
+   6 │ EvoTree 50 arboles + PCA 95%                   0.731407             0.160238        0.73118              0.143896
+   7 │ EvoTree 100 arboles sin reduccion              0.74731              0.143016        0.69445              0.15065
+   8 │ EvoTree 50 arboles sin reduccion               0.731795             0.136779        0.677085             0.142885
+   9 │ AdaBoost 5 stumps + PCA 95%                    0.442114             0.150252        0.28184              0.172228
+  10 │ AdaBoost 5 stumps sin reduccion                0.414326             0.157479        0.277302             0.104536
+
+========== MEJOR CONFIGURACION DE CADA TIPO (CV) ==========
+5×6 DataFrame
+ Row │ tipo      model                                    accuracy_media  accuracy_desviacion  macro_f1_media  macro_f1_desviacion
+     │ String    String                                   Float64         Float64              Float64         Float64
+─────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ KNN       KNN k=10 sin filtro                            0.829362            0.0972634        0.819044             0.122646
+   2 │ SVM       SVM RBF C=1.0 sin filtro                       0.822564            0.14539          0.816377             0.154742
+   3 │ MLP       ANOVA + PCA + MLP [50]                         0.776992            0.142239         0.749556             0.162516
+   4 │ Bagging   Bagging KNN k=5 (50 est.) sin reduccion        0.839753            0.104897         0.830159             0.129225
+   5 │ AdaBoost  AdaBoost 5 stumps + PCA 95%                    0.442114            0.150252         0.28184              0.172228
+Evaluando en test: KNN k=10 sin filtro
+Evaluando en test: SVM RBF C=1.0 sin filtro
+Evaluando en test: ANOVA + PCA + MLP [50]
+Evaluando en test: Bagging KNN k=5 (50 est.) sin reduccion
+Evaluando en test: AdaBoost 5 stumps + PCA 95%
+
+========== RESULTADOS EN TEST ==========
+5×6 DataFrame
+ Row │ tipo      model                                    macro_f1_cv  accuracy_test  macro_f1_test  diferencia_f1
+     │ String    String                                   Float64      Float64        Float64        Float64
+─────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ MLP       ANOVA + PCA + MLP [50]                      0.749556       0.701111       0.701606     -0.0479499
+   2 │ SVM       SVM RBF C=1.0 sin filtro                    0.816377       0.6425         0.640886     -0.175491
+   3 │ KNN       KNN k=10 sin filtro                         0.819044       0.578611       0.592116     -0.226928
+   4 │ Bagging   Bagging KNN k=5 (50 est.) sin reduccion     0.830159       0.569444       0.5879       -0.242259
+   5 │ AdaBoost  AdaBoost 5 stumps + PCA 95%                 0.28184        0.2875         0.225002     -0.056838
+Evaluando en test: Random Forest (500 arboles, prof. 10)
+Evaluando en test: Stacking SVM+KNN+MLP -> MLP
+Evaluando en test: XGBoost (por defecto)
+Evaluando en test: LightGBM (por defecto)
+Evaluando en test: CatBoost (por defecto)
+Evaluando en test: Hard Voting
+
+========== RESULTADOS FINALES EN TEST ==========
+11×3 DataFrame
+ Row │ model                                    accuracy  macro_f1
+     │ String                                   Float64   Float64
+─────┼─────────────────────────────────────────────────────────────
+   1 │ ANOVA + PCA + MLP [50]                   0.701111  0.701606
+   2 │ SVM RBF C=1.0 sin filtro                 0.6425    0.640886
+   3 │ CatBoost (por defecto)                   0.615556  0.613253
+   4 │ XGBoost (por defecto)                    0.608056  0.610841
+   5 │ LightGBM (por defecto)                   0.5975    0.603107
+   6 │ Random Forest (500 arboles, prof. 10)    0.600278  0.599867
+   7 │ KNN k=10 sin filtro                      0.578611  0.592116
+   8 │ Bagging KNN k=5 (50 est.) sin reduccion  0.569444  0.5879
+   9 │ Stacking SVM+KNN+MLP -> MLP              0.575556  0.572259
+  10 │ Hard Voting 3 x SVM C=0.5                0.532778  0.521213
+  11 │ AdaBoost 5 stumps + PCA 95%              0.2875    0.225002
+Calculando t-SNE...
+Instancias de entrenamiento sin duplicados: 2000
+Calculando Isomap...
+Puntos proyectados por Isomap: 1984
+Valores no validos en Isomap: 0
+Rango de la proyeccion Isomap: [14.306335366903994, 9.367625601216837]
+Puntos excluidos por Isomap: 16
+  gases: Dict("Ammonia" => 16)
+  batches: Dict(9 => 16)
+Calculando LLE...
+Valores no validos en LLE: 0
+Puntos proyectados por LLE: 1718
+
+========== IMPORTANCIA DE VARIABLES (BATCHES 1-9) ==========
+Entrenando Random Forest...
+Entrenando XGBoost...
+Correlacion de Spearman entre los rankings de RF y XGBoost: 0.54
+Variables comunes en el top-10: 40%
+Variables comunes en el top-20: 45%
+Variables con importancia 0 en XGBoost: 0
+
+Top 20 variables (media de RF y XGBoost):
+20×8 DataFrame
+ Row │ variable       columna     importancia_rf  ranking_rf  importancia_xgb  ranking_xgb  importancia_media  deriva
+     │ String         String      Float64         Int64       Float64          Int64        Float64            Float64
+─────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ S02_EMAd0.1    sensor_16       0.0354802            3       0.147692              1          0.091586   0.321362
+   2 │ S13_EMAi0.1    sensor_101      0.0195669           12       0.108801              2          0.0641838  0.414016
+   3 │ S10_EMAd0.1    sensor_80       0.0380891            2       0.0686614             3          0.0533753  0.434058
+   4 │ S09_EMAd0.1    sensor_72       0.0413068            1       0.0482075             5          0.0447571  0.35516
+   5 │ S10_EMAi0.1    sensor_77       0.0311073            4       0.0415293             9          0.0363183  0.418644
+   6 │ S15_EMAi0.01   sensor_116      0.0204779           11       0.044535              7          0.0325064  0.40209
+   7 │ S02_EMAi0.01   sensor_12       0.017149            20       0.0447111             6          0.03093    0.376284
+   8 │ S03_DR         sensor_17       0.010838            33       0.048823              4          0.0298305  0.262998
+   9 │ S11_|DR|       sensor_82       0.00856827          39       0.0442815             8          0.0264249  0.286431
+  10 │ S13_EMAi0.01   sensor_100      0.0212359            9       0.0180821            14          0.019659   0.477918
+  11 │ S06_EMAi0.01   sensor_44       0.0132314           26       0.0214182            10          0.0173248  0.379301
+  12 │ S10_EMAd0.01   sensor_79       0.0157667           22       0.0182019            12          0.0169843  0.556007
+  13 │ S02_EMAi0.1    sensor_13       0.0261859            7       0.00715893           28          0.0166724  0.248846
+  14 │ S09_EMAi0.1    sensor_69       0.028515             5       0.00440955           37          0.0164623  0.352126
+  15 │ S09_EMAi0.01   sensor_68       0.0264661            6       0.00645276           33          0.0164594  0.422894
+  16 │ S15_EMAi0.1    sensor_117      0.0147361           25       0.0180912            13          0.0164137  0.366749
+  17 │ S02_DR         sensor_9        0.0176513           18       0.0146837            16          0.0161675  0.505875
+  18 │ S04_DR         sensor_25       0.0114675           29       0.0168552            15          0.0141613  0.274147
+  19 │ S09_EMAd0.001  sensor_70       0.0155446           23       0.0117947            20          0.0136696  0.520493
+  20 │ S14_DR         sensor_105      0.00851335          40       0.0185447            11          0.013529   0.348759
+
+Importancia y deriva por sensor:
+16×4 DataFrame
+ Row │ sensor  importancia_rf  importancia_xgb  deriva_media
+     │ String  Float64         Float64          Float64
+─────┼───────────────────────────────────────────────────────
+   1 │ S09          0.173364        0.0779561       0.433537
+   2 │ S02          0.142974        0.222131        0.373784
+   3 │ S10          0.133696        0.155996        0.494347
+   4 │ S14          0.0625257       0.0324476       0.338849
+   5 │ S13          0.0623537       0.14646         0.358436
+   6 │ S16          0.0567244       0.00499607      0.31372
+   7 │ S15          0.0540997       0.0706613       0.313108
+   8 │ S11          0.0461422       0.0667575       0.284743
+   9 │ S07          0.0400829       0.00590149      0.342492
+  10 │ S03          0.0400148       0.0643852       0.278707
+  11 │ S04          0.0387476       0.0428058       0.255858
+  12 │ S08          0.0349552       0.0174955       0.353578
+  13 │ S06          0.0341954       0.0386097       0.432018
+  14 │ S05          0.0341041       0.0263408       0.432843
+  15 │ S12          0.0272825       0.0132898       0.303848
+  16 │ S01          0.0187386       0.0137669       0.426287
+
+Importancia y deriva por tipo de caracteristica:
+8×4 DataFrame
+ Row │ tipo       importancia_rf  importancia_xgb  deriva_media
+     │ String     Float64         Float64          Float64
+─────┼──────────────────────────────────────────────────────────
+   1 │ EMAi0.01        0.226885         0.184922       0.389706
+   2 │ EMAi0.1         0.195202         0.201554       0.365499
+   3 │ EMAd0.1         0.135955         0.287696       0.344829
+   4 │ DR              0.126202         0.135538       0.395711
+   5 │ EMAi0.001       0.0837696        0.0317772      0.380509
+   6 │ EMAd0.01        0.0802834        0.0257915      0.292084
+   7 │ EMAd0.001       0.0784019        0.0447322      0.356244
+   8 │ |DR|            0.0733013        0.0879895      0.343496
+
+Concordancia RF-XGBoost por sensor (rho de Spearman): 0.635
+Concordancia RF-XGBoost por tipo de caracteristica (rho de Spearman): 0.69
+Importancia acumulada de los 3 sensores principales (S02, S10, S09): RF = 0.45 | XGBoost = 0.456
+
+Calculando importancias por batch (Random Forest)...
+Calculando importancias por batch (XGBoost)...
+
+Similitud media de las importancias segun la distancia entre batches:
+8×6 DataFrame
+ Row │ distancia  pares  rho_rf    rho_xgb   top10_comun_rf  top10_comun_xgb
+     │ Int64      Int64  Float64   Float64   Float64         Float64
+─────┼───────────────────────────────────────────────────────────────────────
+   1 │         1      8  0.611785  0.293159        0.3125          0.25
+   2 │         2      7  0.4944    0.20698         0.257143        0.0857143
+   3 │         3      6  0.469343  0.241232        0.333333        0.2
+   4 │         4      5  0.418701  0.247652        0.34            0.2
+   5 │         5      4  0.296191  0.196464        0.225           0.125
+   6 │         6      3  0.236201  0.223102        0.166667        0.133333
+   7 │         7      2  0.217113  0.261952        0.3             0.1
+   8 │         8      1  0.121624  0.314642        0.1             0.1
+
+Correlacion de cada batch con la importancia global:
+9×4 DataFrame
+ Row │ batch  instancias  rho_rf    rho_xgb
+     │ Int64  Int64       Float64   Float64
+─────┼───────────────────────────────────────
+   1 │     1         445  0.408573  0.163696
+   2 │     2        1244  0.389695  0.285139
+   3 │     3        1586  0.566208  0.248213
+   4 │     4         161  0.515356  0.118394
+   5 │     5         197  0.554037  0.177966
+   6 │     6        2300  0.763425  0.35809
+   7 │     7        3613  0.881758  0.457376
+   8 │     8         294  0.633366  0.194249
+   9 │     9         470  0.543719  0.299451
+
+Variables que mas veces aparecen en el top-10 de cada batch (de 9 batches):
+15×5 DataFrame
+ Row │ variable       top10_batches_rf  top10_batches_xgb  importancia_media  deriva
+     │ String         Int64             Int64              Float64            Float64
+─────┼─────────────────────────────────────────────────────────────────────────────────
+   1 │ S02_DR                        5                  4         0.0161675   0.505875
+   2 │ S09_EMAd0.1                   5                  3         0.0447571   0.35516
+   3 │ S10_EMAd0.01                  5                  2         0.0169843   0.556007
+   4 │ S09_DR                        5                  0         0.0123131   0.520317
+   5 │ S01_EMAd0.001                 4                  3         0.00196476  0.509753
+   6 │ S13_EMAi0.01                  4                  2         0.019659    0.477918
+   7 │ S10_DR                        4                  1         0.00753276  0.579886
+   8 │ S10_EMAd0.001                 4                  1         0.0108886   0.589195
+   9 │ S09_EMAd0.001                 4                  0         0.0136696   0.520493
+  10 │ S10_EMAd0.1                   4                  0         0.0533753   0.434058
+  11 │ S02_EMAd0.1                   3                  5         0.091586    0.321362
+  12 │ S01_DR                        3                  3         0.00287918  0.534175
+  13 │ S13_EMAi0.1                   3                  3         0.0641838   0.414016
+  14 │ S02_|DR|                      3                  1         0.00316638  0.240461
+  15 │ S09_EMAi0.1                   3                  0         0.0164623   0.352126
+
+========== IMPORTANCIA FRENTE A DERIVA ==========
+Correlacion de Spearman importancia-deriva (128 variables): 0.37
+Deriva media del top-20: 0.386 | deriva media de todas las variables: 0.359
+Deriva minima: S04_EMAd0.01 = 0.141 | deriva maxima: S10_EMAd0.001 = 0.589
+Top-20 con MENOS deriva: S02_EMAi0.1, S03_DR, S04_DR, S11_|DR|, S02_EMAd0.1
+Top-20 con MAS deriva:   S10_EMAd0.01, S09_EMAd0.001, S02_DR, S13_EMAi0.01, S10_EMAd0.1
+
+========== RESUMEN SIGNIFICACION DE VARIABLES ==========
+Top-5 RF:      S09_EMAd0.1, S10_EMAd0.1, S02_EMAd0.1, S10_EMAi0.1, S09_EMAi0.1
+Top-5 XGBoost: S02_EMAd0.1, S13_EMAi0.1, S10_EMAd0.1, S03_DR, S09_EMAd0.1
+Sensor mas importante (RF / XGBoost): S09 / S02
+Tipo mas importante (RF / XGBoost): EMAi0.01 / EMAd0.1
+rho RF-XGBoost (global): 0.54
+rho medio entre batches consecutivos (RF / XGBoost): 0.612 / 0.293
+rho medio entre los batches mas alejados (RF / XGBoost): 0.122 / 0.315  (un solo par: batch 1 frente a batch 9)
+top-10 comun entre batches consecutivos (RF / XGBoost): 0.312 / 0.25
+top-10 comun entre los batches mas alejados (RF / XGBoost): 0.1 / 0.1
+rho importancia-deriva: 0.37
+
+========== COMPARACION ESTADISTICA: KNN ==========
+Configuraciones: 5 | folds: 5
+Friedman: chi2 = 1.76 | p-valor = 0.7798
+No hay diferencias significativas entre las configuraciones (alfa = 0.05)
+Distancia critica de Nemenyi: 2.728
+5×5 DataFrame
+ Row │ model                macro_f1_media  macro_f1_desviacion  rango_medio  igual_a_la_mejor
+     │ String               Float64         Float64              Float64      Bool
+─────┼─────────────────────────────────────────────────────────────────────────────────────────
+   1 │ KNN k=1 sin filtro         0.814392             0.156154          2.6              true
+   2 │ KNN k=10 sin filtro        0.819044             0.122646          2.6              true
+   3 │ KNN k=20 sin filtro        0.755376             0.111923          2.8              true
+   4 │ Kendall + KNN k=1          0.805228             0.150008          3.4              true
+   5 │ Pearson + KNN k=10         0.781763             0.118131          3.6              true
+
+========== COMPARACION ESTADISTICA: SVM ==========
+Configuraciones: 5 | folds: 5
+Friedman: chi2 = 17.12 | p-valor = 0.0018
+Hay diferencias significativas entre las configuraciones (alfa = 0.05)
+Distancia critica de Nemenyi: 2.728
+5×5 DataFrame
+ Row │ model                      macro_f1_media  macro_f1_desviacion  rango_medio  igual_a_la_mejor
+     │ String                     Float64         Float64              Float64      Bool
+─────┼───────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ SVM RBF C=1.0 sin filtro         0.816377             0.154742          1.4              true
+   2 │ SVM RBF C=0.5 sin filtro         0.74127              0.146636          2.2              true
+   3 │ Spearman + SVM C=0.5             0.704124             0.180067          2.4              true
+   4 │ SVM RBF C=0.1 sin filtro         0.463057             0.13859           4.0              true
+   5 │ RFE 5 + ICA 2 + SVM C=1.0        0.241822             0.204604          5.0             false
+
+========== COMPARACION ESTADISTICA: MLP ==========
+Configuraciones: 5 | folds: 5
+Friedman: chi2 = 3.52 | p-valor = 0.4748
+No hay diferencias significativas entre las configuraciones (alfa = 0.05)
+Distancia critica de Nemenyi: 2.728
+5×5 DataFrame
+ Row │ model                                 macro_f1_media  macro_f1_desviacion  rango_medio  igual_a_la_mejor
+     │ String                                Float64         Float64              Float64      Bool
+─────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ MLP [50] sin filtro                         0.735588             0.149482          2.0              true
+   2 │ Mutual Information + LDA + MLP [100]        0.728393             0.28174           2.8              true
+   3 │ MLP [100, 50] sin filtro                    0.72497              0.146333          3.0              true
+   4 │ MLP [100] sin filtro                        0.696966             0.180571          3.6              true
+   5 │ ANOVA + PCA + MLP [50]                      0.749556             0.162516          3.6              true
+
+========== COMPARACION ESTADISTICA: Ensembles ==========
+Configuraciones: 10 | folds: 5
+Friedman: chi2 = 30.404 | p-valor = 0.0004
+Hay diferencias significativas entre las configuraciones (alfa = 0.05)
+Distancia critica de Nemenyi: 6.059
+10×5 DataFrame
+ Row │ model                                    macro_f1_media  macro_f1_desviacion  rango_medio  igual_a_la_mejor
+     │ String                                   Float64         Float64              Float64      Bool
+─────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ Bagging KNN k=5 (50 est.) sin reduccion        0.830159             0.129225          2.4              true
+   2 │ Bagging KNN k=5 (10 est.) sin reduccion        0.829149             0.128164          2.6              true
+   3 │ EvoTree 100 arboles + PCA 95%                  0.748932             0.146828          4.3              true
+   4 │ Bagging KNN k=5 (10 est.) + PCA 95%            0.76085              0.111105          4.5              true
+   5 │ EvoTree 50 arboles + PCA 95%                   0.73118              0.143896          4.7              true
+   6 │ Bagging KNN k=5 (50 est.) + PCA 95%            0.759448             0.110618          4.9              true
+   7 │ EvoTree 100 arboles sin reduccion              0.69445              0.15065           5.6              true
+   8 │ EvoTree 50 arboles sin reduccion               0.677085             0.142885          7.0              true
+   9 │ AdaBoost 5 stumps + PCA 95%                    0.28184              0.172228          9.4             false
+  10 │ AdaBoost 5 stumps sin reduccion                0.277302             0.104536          9.6             false
+
+========== MACRO-F1 POR BATCH DE VALIDACION Y TEST ==========
+5×7 DataFrame
+ Row │ model                                    batch_5   batch_6   batch_7   batch_8   batch_9   test
+     │ String                                   Float64   Float64   Float64   Float64   Float64   Float64
+─────┼─────────────────────────────────────────────────────────────────────────────────────────────────────
+   1 │ KNN k=10 sin filtro                      0.876886  0.603792  0.858323  0.846735  0.909483  0.592116
+   2 │ SVM RBF C=1.0 sin filtro                 0.985816  0.633134  0.796417  0.705736  0.960783  0.640886
+   3 │ ANOVA + PCA + MLP [50]                   0.973198  0.558278  0.678462  0.850281  0.68756   0.701606
+   4 │ Bagging KNN k=5 (50 est.) sin reduccion  0.887332  0.604009  0.852372  0.879866  0.927216  0.5879
+   5 │ AdaBoost 5 stumps + PCA 95%              0.58924   0.206325  0.223316  0.195772  0.19455   0.225002
+Evaluando con validacion aleatoria: KNN k=10 sin filtro
+Evaluando con validacion aleatoria: ANOVA + PCA + MLP [50]
+
+========== VALIDACION ALEATORIA FRENTE A VALIDACION POR BATCHES ==========
+2×4 DataFrame
+ Row │ model                   cv_por_batches  cv_aleatoria  test
+     │ String                  Float64         Float64       Float64
+─────┼────────────────────────────────────────────────────────────────
+   1 │ KNN k=10 sin filtro           0.819044      0.98618   0.592116
+   2 │ ANOVA + PCA + MLP [50]        0.749556      0.972332  0.701606
