@@ -6,6 +6,7 @@
 
 using Pkg
 Pkg.activate(@__DIR__)
+Pkg.instantiate()
 
 paquetes_necesarios = [
     "DataFrames", "StatsBase", "CategoricalArrays", "Tables", "HypothesisTests",
